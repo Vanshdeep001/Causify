@@ -40,6 +40,7 @@ const seededPaths = new Set();     // paths we've already tried to seed this ses
  * inserted its own copy of a file the host had already put in the document,
  * and Yjs merged the two insertions exactly as it should: one file, twice. */
 let syncReceived = false;
+let startedAt = 0;                 // when we asked our peers for their state
 const persistTimers = {};          // { [path]: timeoutId } — debounced backend saves
 
 const textKey = (path) => `file:${path}`;
@@ -60,6 +61,34 @@ const fromB64 = (b64) => {
   return u8;
 };
 
+/* ── Large messages ──
+ * The server closes the connection on any message over 128 KB, and a single
+ * source file can be several times that. Anything big is sent in numbered
+ * parts and put back together on arrival, in whatever order they land. */
+const PART_SIZE = 90000;
+const incomingParts = new Map();   // id -> { parts, have }
+
+function post(msg) {
+  if (!sendFn) return;
+  if (!msg.payload || msg.payload.length <= PART_SIZE) { sendFn(msg); return; }
+  const { payload, ...rest } = msg;
+  const id = `${userId}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const total = Math.ceil(payload.length / PART_SIZE);
+  for (let i = 0; i < total; i++) {
+    sendFn({ ...rest, kind: 'part', whole: msg.kind, id, i, total, payload: payload.slice(i * PART_SIZE, (i + 1) * PART_SIZE) });
+  }
+}
+
+/** Collect one part. Returns the original message once the last one is in. */
+function collectPart(msg) {
+  const entry = incomingParts.get(msg.id) || { parts: [], have: 0 };
+  if (entry.parts[msg.i] === undefined) { entry.parts[msg.i] = msg.payload; entry.have += 1; }
+  incomingParts.set(msg.id, entry);
+  if (entry.have < msg.total) return null;
+  incomingParts.delete(msg.id);
+  return { ...msg, kind: msg.whole, payload: entry.parts.join('') };
+}
+
 /* ─────────────────────────────────────────────────────────
  * Lifecycle
  * ───────────────────────────────────────────────────────── */
@@ -77,6 +106,7 @@ export function initCollab(sid, uid, send) {
   sessionId = sid;
   userId = uid;
   sendFn = send;
+  startedAt = Date.now();
 
   // Outgoing: broadcast every LOCAL change as an incremental update.
   // Updates we applied from the network carry origin.remote — never re-broadcast those.
@@ -87,8 +117,7 @@ export function initCollab(sid, uid, send) {
   // seeder is recorded as the author of every line in it.
   doc.on('update', (update, origin) => {
     if (origin && origin.remote) return;
-    if (!sendFn) return;
-    sendFn({
+    post({
       kind: 'update',
       senderId: userId,
       payload: toB64(update),
@@ -111,6 +140,7 @@ export function destroyCollab() {
   for (const k in persistTimers) delete persistTimers[k];
   seededPaths.clear();
   syncReceived = false;
+  incomingParts.clear();
   if (doc) {
     try { doc.off('afterTransaction', handleAfterTransaction); } catch (e) { /* ignore */ }
     try { doc.destroy(); } catch (e) { /* ignore */ }
@@ -179,6 +209,33 @@ export function replaceFileText(path, text) {
     if (next) ytext.insert(0, next);
   }, { bulk: true });
   return true;
+}
+
+/** The shared text of a file somebody has already opened, or ''. */
+export function liveText(path) {
+  return doc?.share.has(textKey(path)) ? getFileText(path).toString() : '';
+}
+
+/**
+ * Line the shared document up with a project that has just been opened.
+ *
+ * The document outlives the folder it was filled from, so a path both projects
+ * contain — package.json, README.md — would go on showing the old one's text.
+ *
+ * @param {Object} contents   { path: text } as read from disk
+ * @param {boolean} keepLive  same project reopened: shared edits win over disk
+ * @returns {Object} the contents everyone should have
+ */
+export function adoptProjectText(contents, { keepLive = false } = {}) {
+  const files = { ...contents };
+  if (!doc) return files;
+  const known = [...doc.share.keys()].filter((k) => k.startsWith('file:')).map((k) => k.slice(5));
+  known.forEach((path) => {
+    if (keepLive) {
+      if (path in files) files[path] = liveText(path) || files[path];
+    } else replaceFileText(path, files[path] ?? '');
+  });
+  return files;
 }
 
 export function encodeCursor(path, index) {
@@ -260,8 +317,10 @@ function handleAfterTransaction(transaction) {
     if (!doc) return;
     const edits = [];
     paths.forEach((path) => {
-      const ytext = getFileText(path);
-      if (ytext) edits.push({ path, text: ytext.toString() });
+      const text = getFileText(path)?.toString() ?? '';
+      // Left behind by a project that has since been replaced, not a new file.
+      if (bulk && !text && !(path in (useEditorStore.getState().files || {}))) return;
+      edits.push({ path, text });
     });
     if (edits.length > 0) {
       useEditorStore.getState().applyRemoteFileEdits(edits, author, bulk);
@@ -297,7 +356,12 @@ export function handleYjsMessage(msg) {
     case 'sync-request': {
       // A peer just joined — hand them our full current state.
       const state = Y.encodeStateAsUpdate(doc);
-      sendFn?.({ kind: 'sync-state', senderId: userId, payload: toB64(state) });
+      post({ kind: 'sync-state', senderId: userId, payload: toB64(state) });
+      break;
+    }
+    case 'part': {
+      const whole = collectPart(msg);
+      if (whole) handleYjsMessage(whole);
       break;
     }
     default:
@@ -310,51 +374,68 @@ export function handleYjsMessage(msg) {
  * ───────────────────────────────────────────────────────── */
 
 /**
- * If a file's Y.Text is still empty after the join sync, seed it from
- * the backend content already loaded into the store. Whoever opens the
- * file first seeds it; later joiners get it via sync and skip seeding.
+ * Insert a file's text so that two people doing it at once is harmless.
+ *
+ * Everyone holds every file, so two of them opening the same one together both
+ * find it empty and both fill it in, and Yjs would keep both copies. Built with
+ * an author id derived from the text itself, the two insertions are the same
+ * operation, and the second changes nothing.
  */
-export function maybeSeed(path) {
-  if (!doc || !path || seededPaths.has(path)) return;
-  const ytext = getFileText(path);
-  if (!ytext || ytext.length > 0) { seededPaths.add(path); return; }
+function insertSeed(path, content) {
+  let id = 0x811c9dc5;
+  const key = `${path}\0${content}`;
+  for (let i = 0; i < key.length; i++) id = Math.imul(id ^ key.charCodeAt(i), 0x01000193);
+  const seed = new Y.Doc();
+  seed.clientID = id >>> 0;
+  seed.getText(textKey(path)).insert(0, content);
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(seed), { seed: true });
+  seed.destroy();
+}
 
-  const state = useEditorStore.getState();
-  const content = (state.files && state.files[path]) || '';
-  if (!content) return; // nothing to seed with
-
-  const doSeed = () => {
-    if (ytext.length > 0) { seededPaths.add(path); return; } // sync beat us to it
-    seededPaths.add(path);
-    doc.transact(() => { ytext.insert(0, content); }, { seed: true });
-  };
-
-  const others = (state.connectedUsers || []).length;
-  if (others <= 1) {
-    doSeed(); // we're effectively alone — safe to seed immediately (no flash)
-    return;
-  }
-
-  /* Somebody else is here, so this document may already hold the file. Wait for
-   * the fact rather than for a duration: poll until a peer's state has actually
-   * merged, then seed only if the text is still empty afterwards.
-   *
-   * The owner goes first. If two clients both hold the file and both find the
-   * document empty, both would seed and the merge would double it again — so
-   * the host claims the right to seed, and everyone else allows an extra beat
-   * for that to land. A tie is impossible when only one player may move first.
-   */
-  const isOwner = state.userRole === 'owner';
-  const graceMs = isOwner ? 0 : 1500;
-  const deadline = Date.now() + 8000;
-
+/**
+ * Make sure the shared document holds a file before an editor is bound to it.
+ *
+ * `ready` says whether it does. If not, `onReady` is called once it is, and the
+ * caller must not bind until then. An editor bound to an empty document
+ * treats the text on screen as typing, and with several people opening a file
+ * together, each of them "types" the whole of it.
+ *
+ * The only thing worth waiting for is the state of whoever was here first. Our
+ * copy may have been edited since the document was filled, and filling it again
+ * from different text would double it. Once we have that state, an empty file
+ * is one nobody has opened, and matching copies merge into one (insertSeed).
+ */
+export function ensureSeeded(path, onReady) {
+  const live = doc;
   const attempt = () => {
-    if (ytext.length > 0) { seededPaths.add(path); return; }   // someone got there
-    if (syncReceived) { setTimeout(doSeed, graceMs); return; } // we know it is empty
-    if (Date.now() > deadline) { doSeed(); return; }           // no peer ever answered
-    setTimeout(attempt, 250);
+    if (doc !== live) return false; // left the session, or reconnected
+    const ytext = getFileText(path);
+    if (seededPaths.has(path) || ytext.length > 0) { seededPaths.add(path); return true; }
+
+    const { files, connectedUsers } = useEditorStore.getState();
+    // Alone here, so there is no earlier state to wait for. An empty list means
+    // the server has not said yet, which is not the same thing.
+    if (connectedUsers?.length === 1) syncReceived = true;
+    // Counted from when we asked: the first person in is never answered.
+    if (!syncReceived && Date.now() < startedAt + 8000) return false;
+
+    const content = files?.[path];
+    if (content == null) return false; // still being read from disk
+    seededPaths.add(path);
+    if (content) {
+      insertSeed(path, content);
+      // This exact text was inserted once before and has since been removed.
+      if (ytext.length === 0) doc.transact(() => { ytext.insert(0, content); }, { seed: true });
+    }
+    return true;
   };
-  attempt();
+
+  if (attempt()) return { ready: true, cancel: () => {} };
+  const timer = setInterval(() => {
+    if (doc !== live) { clearInterval(timer); return; }
+    if (attempt()) { clearInterval(timer); onReady(); }
+  }, 100);
+  return { ready: false, cancel: () => clearInterval(timer) };
 }
 
 /* ─────────────────────────────────────────────────────────
@@ -416,7 +497,7 @@ export function createBinding(ytext, model, monaco, { path, onLocalChange, onRem
   };
 
   // Initial content sync: make the model match the shared Y.Text. Seeding of a
-  // fresh file happens in maybeSeed() (called before this), which is
+  // fresh file happens in ensureSeeded() (called before this), which is
   // collaboration-aware — so by now the Y.Text already holds the right content.
   const initial = ytext.toString();
   if (model.getValue() !== initial) asRemoteApply(() => model.setValue(initial));
@@ -456,7 +537,7 @@ export function createBinding(ytext, model, monaco, { path, onLocalChange, onRem
        shared document — an upload, or a file opened for the first time. It runs
        as a local transaction, so without this flag the attribution layer reads
        it as the local user having typed the entire file, and a freshly uploaded
-       project shows its opener as the author of every line in it. maybeSeed
+       project shows its opener as the author of every line in it. insertSeed
        tags the transaction; this is where that tag has to be honoured. */
     const seed = Boolean(transaction.origin && transaction.origin.seed);
 

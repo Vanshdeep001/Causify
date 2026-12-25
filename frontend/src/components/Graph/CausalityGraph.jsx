@@ -131,7 +131,7 @@ const CausalityMode = ({ causalityGraph }) => {
   }
 
   return (
-    <div style={{ width: '100%', height: '100%', minHeight: '400px', background: '#FFFFFF' }}>
+    <div className="causality-flow-wrapper" style={{ width: '100%', height: '100%', minHeight: '400px', background: '#FFFFFF' }}>
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -492,17 +492,99 @@ const LayeredDepMode = ({ depMap, files, activePath }) => {
 
 const CausalityGraph = () => {
   const files = useEditorStore((s) => s.files);
+  const workspaceRoot = useEditorStore((s) => s.workspaceRoot);
   const activePath = useEditorStore((s) => s.activePath);
   const causalityGraph = useEditorStore((s) => s.causalityGraph);
 
+  /* ── Why the graph has to go to disk itself ──
+   *
+   * A folder opened from disk is seeded paths-only: openLocalWorkspace sets
+   * files[path] = null for everything and fills a file in when it is opened, so
+   * a large project costs nothing to load. Every other consumer of `files` is
+   * looking at one file at a time, so that is invisible to them.
+   *
+   * The dependency graph is the exception — it is the one feature that reads
+   * EVERY file — and it was handed a map of nulls. buildDependencyMap parses
+   * `content || ''`, so an unopened file has no imports, which is not an error
+   * anywhere: it silently produces a graph of real nodes with no edges between
+   * them. Every card reads "0 imports", and the handful of edges that do appear
+   * come from whichever files happened to be open. That is the disappearing
+   * connections.
+   *
+   * So the contents are read here, once, and kept local to this component —
+   * writing them into the store would defeat the lazy loading the rest of the
+   * app depends on.
+   */
+  const [diskContents, setDiskContents] = useState(null);
+  const [hydrating, setHydrating] = useState(false);
+  const hydratedRootRef = useRef(null);
+
+  const pathCount = files ? Object.keys(files).length : 0;
+  const needsHydration = useMemo(() => {
+    if (!workspaceRoot || !files) return false;
+    return Object.values(files).some((content) => content == null);
+  }, [workspaceRoot, files]);
+
+  useEffect(() => {
+    if (!needsHydration) return;
+    if (!window.electronAPI?.workspace?.readAll) return;
+    // Re-read when the project changes or files are added, not on every edit.
+    const key = `${workspaceRoot}:${pathCount}`;
+    if (hydratedRootRef.current === key) return;
+    hydratedRootRef.current = key;
+
+    let cancelled = false;
+    setHydrating(true);
+    window.electronAPI.workspace.readAll(workspaceRoot)
+      .then((contents) => {
+        if (!cancelled) setDiskContents(contents || {});
+      })
+      .catch((err) => {
+        // A graph with no edges is still worth showing, so this degrades to
+        // exactly the old behaviour rather than an error screen.
+        console.warn('[Causify] Could not read the project for the graph:', err.message);
+        if (!cancelled) setDiskContents({});
+      })
+      .finally(() => {
+        if (!cancelled) setHydrating(false);
+      });
+
+    return () => { cancelled = true; };
+  }, [needsHydration, workspaceRoot, pathCount]);
+
+  /* What the parser actually sees. In-memory content wins wherever there is
+     any, so unsaved edits are reflected in the graph; disk fills the nulls. */
+  const graphFiles = useMemo(() => {
+    if (!files) return files;
+    if (!diskContents) return files;
+    const merged = {};
+    for (const [path, content] of Object.entries(files)) {
+      merged[path] = content ?? diskContents[path] ?? '';
+    }
+    return merged;
+  }, [files, diskContents]);
+
   // Build dependency map for multi-file projects
   const depMap = useMemo(() => {
-    if (!files || Object.keys(files).length <= 1) return null;
-    return buildDependencyMap(files);
-  }, [files]);
+    if (!graphFiles || Object.keys(graphFiles).length <= 1) return null;
+    return buildDependencyMap(graphFiles);
+  }, [graphFiles]);
 
-  const fileCount = files ? Object.keys(files).length : 0;
+  const fileCount = graphFiles ? Object.keys(graphFiles).length : 0;
   const hasDepMap = depMap && depMap.nodes.size > 0;
+
+  /* Reading a large project takes a moment, and the graph drawn from the
+     un-hydrated map is the misleading one — all nodes, no edges. Better to say
+     it is still reading than to show that and let someone conclude their
+     project has no dependencies. */
+  if (hydrating && !diskContents) {
+    return (
+      <div className="dep-graph-empty" style={{ gap: '10px' }}>
+        <div className="dep-empty-title" style={{ fontSize: '0.8rem', fontWeight: 900, letterSpacing: '0.08em', color: 'var(--t2)', textTransform: 'uppercase' }}>READING PROJECT</div>
+        <div className="dep-empty-sub" style={{ fontSize: '0.58rem', letterSpacing: '0.12em', color: 'var(--t4)', textTransform: 'uppercase' }}>Resolving imports across {pathCount} files</div>
+      </div>
+    );
+  }
 
   // ── Decide which mode to render ──
   //
@@ -511,7 +593,7 @@ const CausalityGraph = () => {
 
   // Multi-file project → full layered dependency graph (takes priority)
   if (fileCount >= 2 && hasDepMap) {
-    return <LayeredDepMode depMap={depMap} files={files} activePath={activePath} />;
+    return <LayeredDepMode depMap={depMap} files={graphFiles} activePath={activePath} />;
   }
 
   // Multi-file but no deps detected yet

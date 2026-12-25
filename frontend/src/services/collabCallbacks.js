@@ -17,6 +17,8 @@
 import useEditorStore from '../store/useEditorStore';
 import { getSessionFiles, uploadProject } from './api';
 import { disconnectWebSocket } from './socket';
+import { receiveBoardOp, syncBoard } from './boardSync';
+import { receiveProject, resumeShare } from './projectShare';
 
 /* Sessions whose server copy has already been refreshed from disk this launch.
  * The STOMP client calls onConnect again on every automatic reconnect, and a
@@ -58,6 +60,7 @@ const refreshSessionCopyFromDisk = async (sessionId) => {
     // An empty read is far more likely to be a failed walk than a genuinely
     // empty project, and uploading it would clear the session's only copy.
     if (files.length === 0) return;
+    useEditorStore.getState().fillWorkspaceContents(workspaceRoot, contents);
 
     await uploadProject(sessionId, files);
     console.log(`[Causify] Session copy brought up to date from disk (${files.length} files).`);
@@ -77,7 +80,7 @@ const refreshSessionCopyFromDisk = async (sessionId) => {
  *   to re-fetch them.
  * @returns {Object} Callback set for connectWebSocket
  */
-export const buildCollabCallbacks = ({ sessionId, onConnected }) => ({
+export const buildCollabCallbacks = ({ sessionId, onConnected, connects = { count: 0 } }) => ({
   onCodeChange: (d) => {
     const currentU = useEditorStore.getState().currentUser;
     const isOwnChange = d.userId === currentU?.id;
@@ -129,18 +132,14 @@ export const buildCollabCallbacks = ({ sessionId, onConnected }) => ({
   onProjectSync: async (d) => {
     const state = useEditorStore.getState();
     if (d?.userId === state.currentUser?.id) return; // our own upload
-    if (!state.sessionId) return;
     try {
-      const files = await getSessionFiles(state.sessionId);
-      useEditorStore.getState().mergeRemoteFiles(files);
+      await receiveProject(d);
     } catch (err) {
       console.warn('[Causify] Could not load the shared project:', err.message);
     }
   },
 
-  onWhiteboardChange: (d) => {
-    if (window.onWhiteboardSocketMessage) window.onWhiteboardSocketMessage(d);
-  },
+  onWhiteboardChange: (d) => receiveBoardOp(d),
 
   onRevert: (d) => {
     const currentU = useEditorStore.getState().currentUser;
@@ -212,6 +211,15 @@ export const buildCollabCallbacks = ({ sessionId, onConnected }) => ({
      supplies its own onConnected. */
   onConnected: () => {
     useEditorStore.getState().markSocketConnected();
+    syncBoard(sessionId);
+    resumeShare(sessionId);
+    /* A project shared while this client was away, or in the moment between
+       joining and subscribing, was announced to nobody here. */
+    const { userRole, files } = useEditorStore.getState();
+    connects.count += 1;
+    if (userRole === 'collaborator' && (connects.count > 1 || Object.keys(files || {}).length === 0)) {
+      receiveProject().catch((err) => console.warn('[Causify] Could not load the shared project:', err.message));
+    }
     if (onConnected) onConnected();
     else useEditorStore.getState().loadSessionHistory(sessionId);
   },

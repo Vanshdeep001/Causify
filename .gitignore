@@ -2,6 +2,13 @@
 backend/data/
 backend/projects/
 backend/target/
+
+# Repository Guardian's clone sandbox (debugsync.git.workspace-root). One real
+# git repository per session, created at runtime — 136 MB of them at the last
+# count. They were being committed as gitlinks (mode 160000) with no
+# .gitmodules to back them, so a fresh clone got ~99 empty directories and a
+# warning from git for each one.
+backend/git-workspaces/
 backend/src/main/resources/application.yml
 *.mv.db
 *.trace.db
@@ -42,3 +49,6 @@ frontend/resources/bin/*/cloudflared.exe
 # frontend/scripts/fetch-jre.js (~70MB, and platform-specific, so it would be
 # wrong in the repo as often as it was right).
 frontend/resources/jre/
+
+# Wrangler login cache (Cloudflare account details)
+rendezvous/.wrangler/

@@ -95,6 +95,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /* ── Auto Updates ── */
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
+  getReadyUpdate: () => ipcRenderer.invoke('update:ready'),
 
   onUpdateAvailable: (callback) => {
     const handler = (_event, info) => callback(info);

@@ -23,12 +23,19 @@
  * thing it learns is that some code points at some tunnel hostname.
  * ------------------------------------------------------- */
 
-/* Paste the deployed worker origin here after `wrangler deploy` prints it —
- * e.g. 'https://causify-rendezvous.<your-subdomain>.workers.dev'.
+/* Last-resort default, for a build that carries no configuration at all.
  *
- * Left empty on purpose: an empty value disables lookups entirely rather than
- * pointing the app at a host that does not exist, so a build that nobody has
- * configured behaves like the build before this feature landed. */
+ * The worker URL normally arrives as VITE_RENDEZVOUS_URL from
+ * frontend/.env.production, which `npm run rendezvous:deploy` writes and which
+ * is committed — see scripts/deploy-rendezvous.js. Prefer that over editing
+ * this constant: a value here is invisible to the release preflight, which is
+ * what checks that a build going out to users can actually resolve a code.
+ *
+ * Empty disables lookups entirely rather than pointing the app at a host that
+ * does not exist. Worth knowing what that costs, because it shipped that way:
+ * with lookups off, a join can only use the address baked into the code it was
+ * given, so a code copied before the host's tunnel opened resolves to nothing
+ * and the joiner is sent to their own backend. */
 const BUILT_IN_URL = '';
 
 /* Overridable without a rebuild — handy for pointing a packaged app at a

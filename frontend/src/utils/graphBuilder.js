@@ -25,6 +25,30 @@ const FOLDER_COLORS = [
   '#ff6b6b', '#54a0ff', '#feca57', '#48dbfb', '#ff9ff3',
 ];
 
+/* ── Edge colours ──
+ *
+ * The dependency graph draws on a near-black canvas. Several of these were
+ * previously #080808, #4A4A4A and #bbb — values that belong on the white
+ * causality canvas, and which rendered as black-on-black here. Combined with a
+ * stylesheet rule that was forcing every edge to a dark hairline, the result was
+ * a graph that looked like it had no connections at all.
+ *
+ * Anything used as a stroke on this canvas is kept bright enough to survive a
+ * 2px line: mid-tones disappear at that width even when the hue is right.
+ */
+const EDGE_COLORS = {
+  /* Aggregate folder-to-folder links — structural, so neutral rather than
+     competing with the language colours used for file edges. */
+  cluster: '#8A93A6',
+  /* Inside the folder being looked at: the relationships the view is about. */
+  internal: '#4DD6FF',
+  /* Crossing the folder boundary — present, deliberately quieter. */
+  external: '#7C879B',
+  /* A symbol the file hands out, versus one it keeps to itself. */
+  exported: '#3DD68C',
+  private: '#7C879B',
+};
+
 const FILE_TYPE_ICONS = {
   js:      '⚡',
   css:     '🎨',
@@ -117,7 +141,8 @@ export const buildLevel1 = (depMap) => {
       label: `${count}`,
       type: 'smoothstep',
       animated: true,
-      style: { stroke: '#4A4A4A', strokeWidth: Math.min(1 + count, 4) },
+      style: { stroke: EDGE_COLORS.cluster, strokeWidth: Math.min(1.5 + count, 5) },
+      markerEnd: { type: 'arrowclosed', color: EDGE_COLORS.cluster },
       labelStyle: { fill: '#D4D4D4', fontWeight: 600, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' },
       labelBgPadding: [4, 2],
       labelBgBorderRadius: 4,
@@ -238,11 +263,14 @@ export const buildLevel2 = (depMap, folderPath) => {
         type: 'smoothstep',
         animated: isInternal,
         style: {
-          stroke: isInternal ? '#080808' : '#aaa',
-          strokeWidth: isInternal ? 3 : 1.5,
+          stroke: isInternal ? EDGE_COLORS.internal : EDGE_COLORS.external,
+          strokeWidth: isInternal ? 2.5 : 2,
           strokeDasharray: isInternal ? 'none' : '5,5',
         },
-        markerEnd: { type: 'arrowclosed', color: isInternal ? '#080808' : '#aaa' },
+        markerEnd: {
+          type: 'arrowclosed',
+          color: isInternal ? EDGE_COLORS.internal : EDGE_COLORS.external,
+        },
       });
     }
   }
@@ -304,7 +332,14 @@ export const buildLevel3 = (depMap, filePath, fileContent) => {
       source: `file:${filePath}`,
       target: `sym:${filePath}:${sym.name}`,
       type: 'smoothstep',
-      style: { stroke: sym.exported ? '#080808' : '#bbb', strokeWidth: 2 },
+      style: {
+        stroke: sym.exported ? EDGE_COLORS.exported : EDGE_COLORS.private,
+        strokeWidth: 2,
+      },
+      markerEnd: {
+        type: 'arrowclosed',
+        color: sym.exported ? EDGE_COLORS.exported : EDGE_COLORS.private,
+      },
       animated: sym.exported,
     });
   });

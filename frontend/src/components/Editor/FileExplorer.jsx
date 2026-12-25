@@ -5,10 +5,12 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import useEditorStore from '../../store/useEditorStore';
 import { createSession, joinSession, knockSession, getAdmissionStatus, cancelKnock, leaveSession, uploadProject, saveFile, deleteFile, gitStatus } from '../../services/api';
+import { shareOpenFolder } from '../../services/projectShare';
 import { connectWebSocket, sendCodeChange, sendFileDelete, sendProjectSync, sendFileLock } from '../../services/socket';
 import { buildCollabCallbacks } from '../../services/collabCallbacks';
 import { setOrigin, resetOrigin, buildJoinCode, parseJoinCode, getOrigin, setSessionToken, clearSessionToken } from '../../services/backendHost';
-import { publishSession, resolveSession } from '../../services/rendezvous';
+import { resolveSession } from '../../services/rendezvous';
+import { beginSharing } from '../../services/sharing';
 import { detectProject } from '../../services/devserver';
 import { isBinaryAssetPath, isSkippedAssetPath } from '../../utils/binaryAssets';
 import { decorationFor, parseGitStatus } from '../../utils/gitStatusMap';
@@ -27,10 +29,21 @@ const FX_INDENT = 15;
 
 /* Both halves of joining fail the same ways — wrong code, wrong password, host
    unreachable — and the person reading the message cannot tell which request
-   was in flight, so neither should the wording. */
-const joinErrorMessage = (err) => {
+   was in flight, so neither should the wording.
+
+   `hostless` says the code carried no host address and the rendezvous had none
+   filed either, so the request went to this machine's own backend. A 404 then
+   means "we asked the wrong computer", not "the session is gone" — and the two
+   send the reader looking in completely different places. The usual cause is a
+   code copied in the seconds before the host's tunnel came up, which is why the
+   message says what to ask for rather than just what went wrong. */
+const joinErrorMessage = (err, { hostless = false } = {}) => {
   const msg = err.response?.data?.message || err.response?.data?.error;
-  if (err.response?.status === 404) return 'SESSION NOT FOUND: This session ID does not exist or has expired.';
+  if (err.response?.status === 404) {
+    return hostless
+      ? 'THIS INVITE HAS NO HOST ADDRESS: it only names a session, not the machine running it, so we looked on this computer and found nothing. Ask the host to copy the code again once their share panel says "Anyone with this code can join, from anywhere" — the full code ends in "@" and a name.'
+      : 'SESSION NOT FOUND: This session ID does not exist or has expired.';
+  }
   if (err.response?.status === 401) return 'INVALID PASSWORD: Incorrect password for this session.';
   if (err.response?.status === 403) return 'NOT ADMITTED: The session owner has not let you in.';
   if (err.code === 'ERR_NETWORK' || !err.response) {
@@ -141,7 +154,16 @@ const ActionButton = ({ onClick, title, children }) => {
 const ShareStrip = ({ code, state, error, stale, onDismissStale }) => {
   const [copied, setCopied] = useState(false);
 
+  /* While the tunnel is still opening, `code` is the bare session id: the
+     address of the machine hosting it has not been issued yet and gets folded
+     in later. Copied in that window it names a session and no host, so the
+     person it is sent to searches their OWN backend, finds nothing, and is told
+     the session does not exist. The invite is not shareable until the address
+     is in it, so until then it cannot be copied. */
+  const ready = state !== 'starting';
+
   const copy = async () => {
+    if (!ready) return;
     try {
       await navigator.clipboard.writeText(code);
       setCopied(true);
@@ -154,7 +176,7 @@ const ShareStrip = ({ code, state, error, stale, onDismissStale }) => {
   };
 
   const status = {
-    starting: { text: 'Opening internet access…', color: 'var(--t3)' },
+    starting: { text: 'Opening internet access — don’t send this yet, the code is about to change', color: 'var(--t3)' },
     on: { text: 'Anyone with this code can join, from anywhere', color: 'var(--mint, #4ADE80)' },
     error: { text: error || 'Internet access unavailable — this network only', color: 'var(--amber, #FBBF24)' },
     off: { text: 'This network only', color: 'var(--t3)' },
@@ -179,7 +201,9 @@ const ShareStrip = ({ code, state, error, stale, onDismissStale }) => {
         color: stale ? 'var(--amber, #FBBF24)' : 'var(--t3)',
         fontWeight: 600,
       }}>
-        {stale ? 'YOUR INVITE LINK CHANGED — SEND THIS' : 'SHARE THIS CODE'}
+        {stale ? 'YOUR INVITE LINK CHANGED — SEND THIS'
+          : ready ? 'SHARE THIS CODE'
+            : 'PREPARING YOUR INVITE…'}
       </div>
 
       {stale && (
@@ -208,20 +232,24 @@ const ShareStrip = ({ code, state, error, stale, onDismissStale }) => {
         </code>
         <button
           onClick={copy}
-          title="Copy the join code"
+          disabled={!ready}
+          title={ready
+            ? 'Copy the join code'
+            : 'Not ready to send yet — the address of this machine is still being issued'}
           style={{
             background: copied ? 'rgba(74,222,128,0.15)' : 'rgba(255,255,255,0.06)',
             border: '1px solid var(--line)',
             borderRadius: '4px',
             color: copied ? 'var(--mint, #4ADE80)' : 'var(--t2, #CCC)',
-            cursor: 'pointer',
+            cursor: ready ? 'pointer' : 'default',
+            opacity: ready ? 1 : 0.45,
             fontSize: '0.6rem',
             padding: '4px 8px',
             flexShrink: 0,
             transition: 'all 0.12s ease',
           }}
         >
-          {copied ? 'Copied' : 'Copy'}
+          {copied ? 'Copied' : ready ? 'Copy' : 'Preparing…'}
         </button>
       </div>
 
@@ -380,6 +408,10 @@ const FileExplorer = ({ onToggle }) => {
   const rejoinPrefillRef = useRef(null);
   // True from the instant an admission is spent until the join settles.
   const admittingRef = useRef(false);
+  /* Whether the code we are joining with turned out to name a host. Set when the
+     address is settled in handleJoin and read again in completeJoin, which fails
+     the same ways but is a separate call stack. */
+  const hostlessRef = useRef(false);
   const [codeCopied, setCodeCopied] = useState(false);
   const copyTimerRef = useRef(null);
   useEffect(() => () => clearTimeout(copyTimerRef.current), []);
@@ -391,6 +423,9 @@ const FileExplorer = ({ onToggle }) => {
   const copyJoinCode = () => {
     const code = joinCode || sessionId;
     if (!code) return;
+    // Same rule as the share strip: a code copied before the tunnel answers
+    // carries no host, and whoever receives it is sent to their own backend.
+    if (tunnelState === 'starting') return;
     navigator.clipboard.writeText(code);
     setCodeCopied(true);
     clearTimeout(copyTimerRef.current);
@@ -516,49 +551,6 @@ const FileExplorer = ({ onToggle }) => {
     }));
   };
 
-  /**
-   * Publish this machine's backend so invited people can reach the session
-   * from anywhere, and fold the resulting address into the code the owner
-   * shares.
-   *
-   * Deliberately not awaited by handleCreate. Opening a tunnel takes several
-   * seconds, and blocking session creation on it would make starting a session
-   * feel slower for the common case where everyone is already on this machine
-   * or this network. The session is usable immediately with its plain id; the
-   * code upgrades itself the moment the tunnel answers.
-   */
-  const beginSharing = (sessionIdValue) => {
-    const store = useEditorStore.getState();
-    store.setJoinCode(sessionIdValue);
-
-    if (!window.electronAPI?.tunnel) {
-      store.setTunnel('off');
-      return;
-    }
-
-    store.setTunnel('starting');
-    window.electronAPI.tunnel.start(8080)
-      .then((res) => {
-        // The session may already have been left while we were waiting.
-        if (useEditorStore.getState().sessionId !== sessionIdValue) return;
-        if (res?.ok && res.url) {
-          useEditorStore.getState().setJoinCode(buildJoinCode(sessionIdValue, res.url));
-          useEditorStore.getState().setTunnel('on');
-          // File this address under the session id, so a joiner who was sent an
-          // older code still lands here. Not awaited: the session is already
-          // shareable, and the phone book being slow or down must not hold that
-          // up — it only ever adds a way to find us.
-          publishSession(sessionIdValue, res.url);
-        } else {
-          useEditorStore.getState().setTunnel('error', res?.error || 'Tunnel failed to start');
-        }
-      })
-      .catch((err) => {
-        if (useEditorStore.getState().sessionId !== sessionIdValue) return;
-        useEditorStore.getState().setTunnel('error', err.message);
-      });
-  };
-
   const handleCreate = async (uploadedFiles = []) => {
     setIsLoading(true);
     setErrorMsg('');
@@ -598,6 +590,11 @@ const FileExplorer = ({ onToggle }) => {
       // Keep a local workspace as it is: the files are already on disk and the
       // tree is already correct. Replacing it would drop the disk connection.
       if (!workspaceRoot) setProject(filesToShare);
+      else if (uploadedFiles.length === 0) {
+        useEditorStore.getState().fillWorkspaceContents(
+          workspaceRoot, Object.fromEntries(filesToShare.map((f) => [f.path, f.content])),
+        );
+      }
       initSocket(session.id, session.user);
       setPanel(null);
       return session.id;
@@ -618,6 +615,9 @@ const FileExplorer = ({ onToggle }) => {
   const handleJoin = async () => {
     setIsLoading(true);
     setErrorMsg('');
+    // Cleared up front so a second attempt can never be explained by what the
+    // first one turned out to be.
+    hostlessRef.current = false;
     try {
       // Where the host actually is, settled before the first request goes out.
       //
@@ -641,12 +641,18 @@ const FileExplorer = ({ onToggle }) => {
       else if (parsedOrigin) setOrigin(parsedOrigin);
       else resetOrigin();
 
+      /* Neither answer produced an address, so the requests below are about to
+         go to this machine's own backend. That is correct for a same-machine
+         session and wrong for every other kind, and only the error path can
+         tell the difference — so it is recorded here for it to read. */
+      hostlessRef.current = !publishedOrigin && !parsedOrigin;
+
       const knock = await knockSession(parsedId, joinPwd, joinUsername);
       admittingRef.current = false;
       setWaiting({ sessionId: parsedId, requestId: knock.requestId, since: Date.now() });
     } catch (err) {
       resetOrigin();
-      setErrorMsg(joinErrorMessage(err));
+      setErrorMsg(joinErrorMessage(err, { hostless: hostlessRef.current }));
     } finally {
       setIsLoading(false);
     }
@@ -709,7 +715,12 @@ const FileExplorer = ({ onToggle }) => {
       useEditorStore.getState().setJoinCode(buildJoinCode(session.id, getOrigin()));
       // If the files went to disk the tree already reflects them; loading the
       // in-memory copy over the top would sever the disk connection.
-      if (!landedOnDisk) setProject(incoming);
+      if (!landedOnDisk) {
+        // A folder of their own may be open. Left attached, the host's edits
+        // would be written into it over files that happen to share a name.
+        if (useEditorStore.getState().workspaceRoot) useEditorStore.getState().detachWorkspace();
+        setProject(incoming);
+      }
       // Proof of membership is back, so the endpoints that were refusing are
       // reachable again and the banner has nothing left to report.
       useEditorStore.getState().setReauthNeeded(false);
@@ -721,7 +732,7 @@ const FileExplorer = ({ onToggle }) => {
       // machine, or every later request would go to a host we never reached.
       resetOrigin();
       setWaiting(null);
-      setErrorMsg(joinErrorMessage(err));
+      setErrorMsg(joinErrorMessage(err, { hostless: hostlessRef.current }));
     } finally {
       admittingRef.current = false;
       setIsLoading(false);
@@ -827,6 +838,16 @@ const FileExplorer = ({ onToggle }) => {
     });
   };
 
+  /* Open a folder and, when hosting, give all of it to the session. Not awaited:
+   * the owner can start working while a large project is still going out. */
+  const adoptFolder = (result) => {
+    const previousRoot = useEditorStore.getState().workspaceRoot;
+    openLocalWorkspace(result);
+    shareOpenFolder(previousRoot, (err) => setErrorMsg(
+      err ? `COULD NOT SHARE THIS FOLDER WITH THE SESSION YET: ${err.message}. Retrying…` : '',
+    ));
+  };
+
   const handleFolderUpload = async (e) => {
     const allFiles = Array.from(e.target.files);
     if (allFiles.length === 0) return;
@@ -857,7 +878,7 @@ const FileExplorer = ({ onToggle }) => {
           try {
             const result = await window.electronAPI.workspace.reopen(root);
             if (result) {
-              openLocalWorkspace(result);
+              adoptFolder(result);
               if (result.truncated) {
                 setErrorMsg(`LARGE PROJECT: showing the first ${result.files.length} files.`);
               }
@@ -896,7 +917,7 @@ const FileExplorer = ({ onToggle }) => {
       const result = await api.open();
       if (!result) return; // cancelled
 
-      openLocalWorkspace(result);
+      adoptFolder(result);
       if (result.truncated) {
         setErrorMsg(`LARGE PROJECT: showing the first ${result.files.length} files.`);
       }
@@ -2822,7 +2843,10 @@ const FileExplorer = ({ onToggle }) => {
               {sessionId && (
                 <button
                   onClick={copyJoinCode}
-                  title={codeCopied ? 'Copied' : `Copy the invitation — ${joinCode || sessionId}`}
+                  disabled={tunnelState === 'starting'}
+                  title={tunnelState === 'starting'
+                    ? 'Not ready to send yet — the address of this machine is still being issued'
+                    : codeCopied ? 'Copied' : `Copy the invitation — ${joinCode || sessionId}`}
                   style={{
                     background: 'transparent',
                     border: 'none',
@@ -2832,14 +2856,18 @@ const FileExplorer = ({ onToggle }) => {
                     fontSize: '0.56rem',
                     fontWeight: 900,
                     letterSpacing: '0.08em',
-                    cursor: 'pointer',
+                    cursor: tunnelState === 'starting' ? 'default' : 'pointer',
+                    opacity: tunnelState === 'starting' ? 0.45 : 1,
                     marginTop: '10px',
                     display: 'flex',
                     alignItems: 'center',
                     gap: '5px',
                     transition: 'color 0.15s ease'
                   }}
-                  onMouseEnter={e => { e.currentTarget.style.color = '#FFFFFF'; }}
+                  onMouseEnter={e => {
+                    if (tunnelState === 'starting') return;
+                    e.currentTarget.style.color = '#FFFFFF';
+                  }}
                   onMouseLeave={e => {
                     e.currentTarget.style.color = codeCopied ? '#FFFFFF' : 'var(--t3)';
                   }}
@@ -2855,7 +2883,9 @@ const FileExplorer = ({ onToggle }) => {
                     </svg>
                   )}
                   <span style={{ textDecoration: 'underline' }}>
-                    {codeCopied ? 'COPIED' : 'COPY SESSION CODE'}
+                    {codeCopied ? 'COPIED'
+                      : tunnelState === 'starting' ? 'PREPARING INVITE…'
+                        : 'COPY SESSION CODE'}
                   </span>
                 </button>
               )}

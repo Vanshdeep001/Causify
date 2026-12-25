@@ -1,20 +1,52 @@
 # Causify rendezvous — the phone book that keeps invitations from going stale.
 #
 # Deploy:
-#   npm install -g wrangler
-#   wrangler login
-#   wrangler kv namespace create SESSIONS          # copy the id it prints below
-#   wrangler deploy
+#   npx wrangler login              # once, interactive
+#   cd frontend && npm run rendezvous:deploy
 #
-# Free tier is far beyond what this needs: one short string per session, written
-# once per host launch and read a handful of times per join.
+# (The script creates the KV namespace, writes its id in below, deploys, and
+# points the app's build at the result. Doing it by hand is four steps and
+# skipping any of them fails silently — see frontend/scripts/deploy-rendezvous.js.)
+#
+# ── This runs on the Workers free plan, and cannot quietly start costing money ──
+#
+# What the free plan gives, and what this service actually uses:
+#
+#   Worker requests   100,000/day   one per join attempt, one per host launch
+#   KV reads          100,000/day   one per join attempt
+#   KV writes           1,000/day   one per host launch, plus one per tunnel
+#                                   address change (rare — a Wi-Fi drop or a wake
+#                                   from sleep)
+#   KV storage              1 GB    ~100 bytes per session, expired after 30 days
+#                                   by TTL_SECONDS in src/worker.js
+#
+# The binding constraint is 1,000 KV writes a day, which means 1,000 session
+# launches in a day. Nothing here scales with session length, file size, number
+# of participants, or traffic between them — none of that ever touches this
+# worker.
+#
+# And the free plan does not bill overage: exceeding a limit makes further
+# operations of that type fail with an error until 00:00 UTC. That failure is
+# already handled — publishSession and resolveSession both resolve rather than
+# throw, and the app falls back to the address baked into the shared code, which
+# is exactly how it behaved before this service existed. So the worst case is
+# degraded, not expensive.
+#
+# The one way this costs anything is subscribing the ACCOUNT to the Workers Paid
+# plan ($5/month), which is a deliberate act in the dashboard and is not required
+# by anything here. Nothing in this file requests a paid feature.
 
 name = "causify-rendezvous"
 main = "src/worker.js"
 compatibility_date = "2026-01-01"
 
+# Serve from <name>.<your-subdomain>.workers.dev. Free, and stated explicitly
+# rather than left to the default so that adding a custom route later is a
+# visible change rather than a silent one.
+workers_dev = true
+
 # The phone book itself. Replace the id with the one `wrangler kv namespace
 # create SESSIONS` prints — it is an account-scoped identifier, not a secret.
 [[kv_namespaces]]
 binding = "SESSIONS"
-id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+id = "1c91f22bc07a419daaf43ac874699b58"

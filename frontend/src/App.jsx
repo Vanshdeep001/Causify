@@ -7,6 +7,7 @@ import EditorPage from './pages/EditorPage';
 import UserPresence from './components/Session/UserPresence';
 import VoiceRoom from './components/Session/VoiceRoom';
 import NotificationSystem from './components/Session/NotificationSystem';
+import UpdateNotice from './components/common/UpdateNotice';
 import ScreenCapture from './components/Capture/ScreenCapture';
 import CodeShotModal from './components/CodeShot/CodeShotModal';
 import { parseCodeShotLink } from './utils/codeShotDeepLink';
@@ -485,6 +486,8 @@ const App = () => {
           {sessionId && <UserPresence />}
         </div>
       </header>
+
+      <UpdateNotice />
 
       <main className="app-main" style={{ position: 'relative', zIndex: 5 }}>
         <EditorPage />

@@ -246,8 +246,26 @@ public class GitWorkspaceService {
                 + checkout.getOrDefault("output", "");
         }
 
-        /* A folder that already holds files but is not a clone of this remote
-         * gets the remote recorded and nothing else.
+        /* The folder holds files AND those files are the remote's tree — so this
+         * IS a working copy of the branch that has somehow lost its HEAD. The
+         * only way that happens is the disconnect bug described in
+         * disconnectRepo, which deleted the branch ref of a healthy clone and
+         * left every tracked file looking untracked.
+         *
+         * Restoring the ref is exact, not a guess: the commits are still in the
+         * object store and the files are still on disk. It writes nothing to the
+         * working tree, so a folder healed this way immediately reports the real
+         * diff against the remote instead of "every file is new". This is what
+         * makes a folder damaged by an older build recover simply by being
+         * reconnected. */
+        String restoreTo = branchToRestore(folder, branch);
+        if (holdsRemoteWorkingTree(folder, restoreTo) && restoreUnbornHead(folder, restoreTo)) {
+            return "Reconnected to " + safeUrl + " on " + restoreTo
+                + " — this folder's history was missing and has been restored.";
+        }
+
+        /* A folder that already holds files but is not a working copy of this
+         * remote gets the remote recorded and nothing else.
          *
          * Pointing HEAD at the remote's tip here was wrong: without checking the
          * files out, git compares a full repository against a folder that does
@@ -284,52 +302,90 @@ public class GitWorkspaceService {
         return url.isEmpty() ? null : stripCredentials(url);
     }
 
+    /* How much of the remote's tree has to be present on disk before this folder
+     * is treated as a working copy of it. Not 100%: a working copy with a few
+     * files deleted is still that working copy, and reporting those deletions is
+     * the correct outcome. Well clear of a folder that merely shares a file or
+     * two with the remote. */
+    private static final double WORKING_COPY_MATCH = 0.9;
+
     /**
-     * Undo a HEAD that connect adopted from the remote.
+     * Which branch a repair should put back.
      *
-     * An earlier version of connect pointed HEAD at the remote's tip without
-     * checking the files out, so git compared a whole repository against a
-     * folder that did not contain it and reported every file as deleted.
-     * Removing that branch ref puts the repository back to "no commits yet",
-     * and the folder's files go back to being untracked — which is what they
-     * actually are.
+     * Deleting a branch ref does not move HEAD — it goes on naming the same
+     * branch, now unborn. So HEAD still remembers what the user was working on,
+     * and that is what should come back: restoring the remote's default instead
+     * would silently move someone off a feature branch onto main and show them a
+     * diff they never asked for.
      *
-     * Guarded hard: the ref is only removed when everything reachable from HEAD
-     * also exists on the remote. The moment the user has a commit of their own,
-     * HEAD is theirs and nothing here touches it.
+     * Falls back to the detected default when HEAD names something the remote
+     * does not have — an unpushed branch has no tip to restore from.
      */
-    private void detachAdoptedHead(Path folder) throws Exception {
+    private String branchToRestore(Path folder, String fallbackBranch) throws Exception {
         Map<String, Object> head = executeGitCommand(folder,
-            new String[]{"git", "rev-parse", "--verify", "HEAD"});
-        if (Boolean.FALSE.equals(head.get("success"))) return; // already unborn
+            new String[]{"git", "symbolic-ref", "--short", "HEAD"});
+        String name = String.valueOf(head.getOrDefault("output", "")).trim();
+        if (name.isEmpty()) return fallbackBranch;
 
-        String sha = String.valueOf(head.getOrDefault("output", "")).trim();
-        if (sha.isEmpty()) return;
+        Map<String, Object> onRemote = executeGitCommand(folder,
+            new String[]{"git", "rev-parse", "--verify", "refs/remotes/origin/" + name});
+        return Boolean.TRUE.equals(onRemote.get("success")) ? name : fallbackBranch;
+    }
 
-        // Is this commit present on a remote branch? If so, nothing local is lost.
-        Map<String, Object> containing = executeGitCommand(folder,
-            new String[]{"git", "branch", "-r", "--contains", sha});
-        boolean onlyFromRemote = Boolean.TRUE.equals(containing.get("success"))
-            && !String.valueOf(containing.getOrDefault("output", "")).trim().isEmpty();
+    /**
+     * Does this folder hold the files of origin/&lt;branch&gt;?
+     *
+     * Answered by asking the remote tree what it contains and looking for those
+     * paths on disk, which is cheap and reads nothing into memory. Used to tell
+     * "this is that repository, its HEAD has just gone missing" apart from "this
+     * is an unrelated folder someone pointed at a URL" — the two need opposite
+     * treatment, and guessing wrong in the second direction is what once filled
+     * the panel with phantom deletions.
+     */
+    private boolean holdsRemoteWorkingTree(Path folder, String branch) throws Exception {
+        Map<String, Object> tree = executeGitCommand(folder, new String[]{
+            // quotePath off so non-ASCII names come back verbatim rather than
+            // escaped and quoted, which no Files.exists would ever match.
+            "git", "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only",
+            "refs/remotes/origin/" + branch
+        });
+        if (Boolean.FALSE.equals(tree.get("success"))) return false;
 
-        if (!onlyFromRemote) {
-            log.info("[GitWorkspace] HEAD has local commits — leaving it alone");
-            return;
+        int tracked = 0;
+        int present = 0;
+        for (String line : String.valueOf(tree.getOrDefault("output", "")).split("\n")) {
+            String rel = line.trim();
+            if (rel.isEmpty()) continue;
+            tracked++;
+            if (Files.exists(folder.resolve(rel))) present++;
         }
 
-        Map<String, Object> branch = executeGitCommand(folder,
-            new String[]{"git", "symbolic-ref", "--short", "HEAD"});
-        String name = String.valueOf(branch.getOrDefault("output", "")).trim();
-        if (name.isEmpty()) return;
+        if (tracked == 0) return false;
+        return ((double) present / tracked) >= WORKING_COPY_MATCH;
+    }
 
-        executeGitCommand(folder, new String[]{"git", "update-ref", "-d", "refs/heads/" + name});
+    /**
+     * Give an unborn HEAD its branch back, pointing at the remote's tip.
+     *
+     * Repairs a folder left branchless by the disconnect bug described in
+     * disconnectRepo: the objects and the working tree are both intact, only the
+     * ref that named them is gone, so restoring it is exact rather than a guess.
+     *
+     * Touches no file. `git reset` here rebuilds the index from the restored
+     * HEAD and leaves the working tree alone, so anything the user has actually
+     * changed still shows up as a change afterwards.
+     */
+    private boolean restoreUnbornHead(Path folder, String branch) throws Exception {
+        Map<String, Object> update = executeGitCommand(folder, new String[]{
+            "git", "update-ref", "refs/heads/" + branch, "refs/remotes/origin/" + branch
+        });
+        if (Boolean.FALSE.equals(update.get("success"))) return false;
 
-        // The index still holds the adopted tree, so the same files would keep
-        // reporting as staged deletions. With HEAD now unborn, a plain reset
-        // empties it — and touches no file on disk.
+        executeGitCommand(folder, new String[]{"git", "symbolic-ref", "HEAD", "refs/heads/" + branch});
         executeGitCommand(folder, new String[]{"git", "reset"});
 
-        log.info("[GitWorkspace] Cleared an adopted HEAD; the folder's files are untracked again");
+        log.info("[GitWorkspace] Restored {} from origin — the folder's history is back", branch);
+        return true;
     }
 
     /** Remove any user:token@ portion from a URL so it is safe to store or show. */
@@ -628,24 +684,37 @@ public class GitWorkspaceService {
     public void disconnectRepo(String sessionId) {
         sessionRepoUrls.remove(sessionId);
 
-        // In local mode the "workspace" is the user's own project folder, so
-        // disconnecting must never delete it. It does, however, undo what
-        // connecting put there.
+        /* In local mode the "workspace" is the user's own project folder, so
+         * disconnecting removes the remote and nothing else.
+         *
+         * It used to also call detachAdoptedHead, which deleted the branch HEAD
+         * pointed at. That was meant to undo a HEAD this service had fabricated
+         * from the remote, and its guard was "is HEAD's commit reachable from a
+         * remote branch?" — which is true of every ordinary clone with nothing
+         * unpushed. So disconnecting a perfectly healthy repository deleted its
+         * branch and emptied its index: every tracked file became untracked, the
+         * log became unreachable, and reconnecting could not undo it, because a
+         * non-empty folder with an unborn HEAD is exactly the case connect
+         * deliberately refuses to touch. That is the "652 files changed — 652
+         * new, no commit history" a reconnect reported for a repo that was fine
+         * a moment earlier.
+         *
+         * The state it was written to repair can no longer be created either:
+         * connect only ever writes a branch through `git checkout -B` into an
+         * EMPTY folder, which is a genuine checkout whose files match — undoing
+         * that would be just as wrong. Refs are the user's history. Disconnect
+         * has no business deleting them.
+         */
         if (isLocalRepo(sessionId)) {
             try {
                 Path folder = getWorkspacePath(sessionId);
                 if (Files.exists(folder.resolve(".git"))) {
-                    // Order matters: the safety check reads refs/remotes/origin/*
-                    // to prove HEAD holds nothing local, and removing the remote
-                    // deletes those refs. Detach first, or the guard sees no
-                    // remote branches and declines to clean up.
-                    detachAdoptedHead(folder);
                     executeGitCommand(folder, new String[]{"git", "remote", "remove", "origin"});
                 }
             } catch (Exception e) {
                 log.warn("[GitWorkspace] Could not fully disconnect local repository: {}", e.getMessage());
             }
-            log.info("[GitWorkspace] Disconnected local repository (files left untouched)");
+            log.info("[GitWorkspace] Disconnected local repository (history and files left untouched)");
             return;
         }
 
