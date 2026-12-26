@@ -22,6 +22,7 @@ import useEditorStore from '../../store/useEditorStore';
 import useBoardHealth from '../../store/useBoardHealth';
 import { sendCursorPosition } from '../../services/socket';
 import { commitOps } from '../../services/boardSync';
+import { diagramOf, fileNameFor, saveDrawing } from '../../services/boardExport';
 import { signedLink } from '../../services/boardProject';
 import { patchOp } from '../../utils/board/ops';
 import { anchorAt, arrowEnds, getBounds, isResizable, moveBy, resizeTo, tidyStroke } from '../../utils/board/geometry';
@@ -30,6 +31,7 @@ import ShapeView from './board/ShapeView';
 import Inspector from './board/Inspector';
 import CodePicker, { DRAG_TYPE } from './board/CodePicker';
 import EmptyBoard from './board/EmptyBoard';
+import SaveMenu from './board/SaveMenu';
 import { INK, INKS, STICKIES } from './board/palette';
 import './board/board.css';
 
@@ -75,6 +77,7 @@ const Whiteboard = () => {
 
   const links = useBoardHealth((s) => s.links);
   const focusId = useBoardHealth((s) => s.focusId);
+  const drawn = useBoardHealth((s) => s.drawn);
 
   const [tool, setTool] = useState('select');
   const [color, setColor] = useState(INK);
@@ -88,6 +91,7 @@ const Whiteboard = () => {
   const [panning, setPanning] = useState(false);
   const [picker, setPicker] = useState(null);        // null | { id?: element being linked }
   const [hint, setHint] = useState('');
+  const [saveOpen, setSaveOpen] = useState(false);
   const [authors, setAuthors] = useState({});        // who just changed what, fades after 4s
   const [history, setHistory] = useState({ undo: [], redo: [] });
 
@@ -161,6 +165,28 @@ const Whiteboard = () => {
     clearTimeout(say.timer);
     say.timer = setTimeout(() => setHint(''), 4500);
   }, []);
+
+  /* ── Saving to a file ── */
+
+  const closeSave = useCallback(() => setSaveOpen(false), []);
+  const openSave = () => {
+    if (editingId) finishEditing();
+    if (elements.length > 0) setSaveOpen((open) => !open);
+  };
+  const save = async (format, narrow) => {
+    setSaveOpen(false);
+    const list = narrow ? diagramOf(selectedId, elements) : elements;
+    try {
+      const name = await saveDrawing(stage.current, {
+        format, only: narrow ? new Set(list.map((el) => el.id)) : null,
+        name: fileNameFor(list, useEditorStore.getState().workspaceName),
+      });
+      if (name) say(`Saved as ${name}`);
+    } catch (err) {
+      console.error('[Whiteboard] Could not save the drawing:', err);
+      say(`Could not save the drawing. ${err.message}`);
+    }
+  };
 
   /* ── Typing ── */
 
@@ -263,7 +289,7 @@ const Whiteboard = () => {
     zoomAt(zoom * factor, r.width / 2, r.height / 2);
   };
 
-  const frame = (list, maxZoom = 1.2) => {
+  const frame = (list, maxZoom = 1.2, inset = { left: 110, right: 110, top: 100, bottom: 100 }) => {
     const r = stage.current?.getBoundingClientRect();
     const boxes = list.map((el) => getBounds(el, byId)).filter(Boolean);
     if (!r || !boxes.length) { setPan({ x: 0, y: 0 }); setZoom(1); return; }
@@ -271,9 +297,11 @@ const Whiteboard = () => {
     const y = Math.min(...boxes.map((b) => b.y));
     const w = Math.max(...boxes.map((b) => b.x + b.w)) - x;
     const h = Math.max(...boxes.map((b) => b.y + b.h)) - y;
-    const z = clampZoom(Math.min(maxZoom, (r.width - 220) / Math.max(w, 1), (r.height - 200) / Math.max(h, 1)));
+    const roomX = r.width - inset.left - inset.right;
+    const roomY = r.height - inset.top - inset.bottom;
+    const z = clampZoom(Math.min(maxZoom, roomX / Math.max(w, 1), roomY / Math.max(h, 1)));
     setZoom(z);
-    setPan({ x: r.width / 2 - (x + w / 2) * z, y: r.height / 2 - (y + h / 2) * z });
+    setPan({ x: inset.left + roomX / 2 - (x + w / 2) * z, y: inset.top + roomY / 2 - (y + h / 2) * z });
   };
 
   const goTo = (id) => {
@@ -291,6 +319,17 @@ const Whiteboard = () => {
     if (!focusId || !byId.has(focusId)) return;
     goTo(focusId);
     useBoardHealth.setState({ focusId: null });
+  });
+
+  // Mario drew something: show it, and let Undo here take it back.
+  useEffect(() => {
+    if (!drawn || useBoardHealth.getState().drawn !== drawn) return;
+    useBoardHealth.setState({ drawn: null });
+    setHistory((h) => ({ undo: [...h.undo, ...drawn.undo].slice(-MAX_UNDO), redo: [] }));
+    setTool('select');
+    setSelectedId(null);
+    // Clear of the tools on the left and the bar along the bottom.
+    frame(elements.filter((el) => el.diagram === drawn.diagram), 1, { left: 78, right: 24, top: 24, bottom: 76 });
   });
 
   /* ── Pointer ── */
@@ -421,6 +460,7 @@ const Whiteboard = () => {
     const mod = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
     if (mod && key === 'z') { e.preventDefault(); if (e.shiftKey) step('redo', 'undo'); else step('undo', 'redo'); return; }
+    if (mod && key === 's') { e.preventDefault(); openSave(); return; }
     if (mod && key === 'y') { e.preventDefault(); step('redo', 'undo'); return; }
     if (mod && key === 'd' && selected && canEdit && selected.type !== 'arrow') { e.preventDefault(); duplicate(selected); return; }
     if (mod || e.altKey) return;
@@ -654,6 +694,13 @@ const Whiteboard = () => {
         <EmptyBoard canEdit={canEdit} onCode={() => setPicker({})} onBox={() => setTool('rect')} onNote={() => setTool('sticky')} />
       )}
 
+      {saveOpen && (
+        <SaveMenu
+          canNarrow={Boolean(selected) && diagramOf(selectedId, elements).length < elements.length}
+          onSave={save} onClose={closeSave}
+        />
+      )}
+
       {hint && <div className="wb-hint" role="status">{hint}</div>}
 
       <div className="wb-view">
@@ -666,6 +713,7 @@ const Whiteboard = () => {
         <button onClick={() => frame(shown)} title="Fit everything" aria-label="Fit everything"><Icon d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></button>
         <i />
         <button onClick={toggleTheme} title={theme === 'night' ? 'Light sheet' : 'Dark sheet'} aria-label={theme === 'night' ? 'Light sheet' : 'Dark sheet'}><Icon d="M12 3a9 9 0 1 0 0 18V3z" /></button>
+        <button data-save onClick={openSave} disabled={!elements.length} aria-expanded={saveOpen} title="Save to this computer (Ctrl+S)" aria-label="Save to this computer"><Icon d="M12 4v11M7 10.5l5 5 5-5M4 20h16" /></button>
         <button onClick={clearBoard} disabled={!canEdit || !elements.length} title="Clear the board" aria-label="Clear the board"><Icon d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" /></button>
       </div>
     </div>

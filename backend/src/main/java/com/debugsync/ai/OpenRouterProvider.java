@@ -22,6 +22,13 @@ public class OpenRouterProvider extends OpenAiCompatibleProvider {
                 "X-Title", "Causify IDE");
     }
 
+    /** Asked only when the default failed, often for lack of credit, so prefer a model that needs none. */
+    @Override
+    public String suggestModel(String apiKey) {
+        return chatModels(apiKey).stream().filter(id -> id.endsWith(":free")).findFirst()
+                .orElseGet(() -> super.suggestModel(apiKey));
+    }
+
     @Override
     public boolean looksLikeMyKey(String key) {
         return key != null && key.startsWith("sk-or-");

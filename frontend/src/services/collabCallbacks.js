@@ -224,6 +224,10 @@ export const buildCollabCallbacks = ({ sessionId, onConnected, connects = { coun
     else useEditorStore.getState().loadSessionHistory(sessionId);
   },
 
+  onNotAMember: () => {
+    useEditorStore.getState().setReauthNeeded(true);
+  },
+
   onDisconnected: () => {
     useEditorStore.getState().markSocketDropped();
   },

@@ -15,6 +15,8 @@ const EmptyEditorState = ({ sidebarCollapsed = false }) => {
   return (
     <div className={`empty-editor-state${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}>
       <style>{`
+        .empty-editor-state { container-type: inline-size; }
+
         /* ── The whole scene: dead-centre of the viewport ── */
         .mst-scene {
           position: relative;
@@ -53,13 +55,14 @@ const EmptyEditorState = ({ sidebarCollapsed = false }) => {
           letter-spacing: 0.06em;
           text-transform: uppercase;
           line-height: 1.2;
-          font-size: clamp(1.6rem, 3.2vw, 2.6rem);
+          /* Follows the editor area, not the window: side panels make it narrower. */
+          font-size: clamp(0.7rem, 5.4cqw, 2.6rem);
           margin: 0;
           padding: 0 12px 6px;
           color: transparent;
           -webkit-text-fill-color: transparent;
-          -webkit-text-stroke: 1.5px rgba(237, 237, 237, 0.92);
-          text-stroke: 1.5px rgba(237, 237, 237, 0.92);
+          -webkit-text-stroke: clamp(0.8px, 0.036em, 1.5px) rgba(237, 237, 237, 0.92);
+          text-stroke: clamp(0.8px, 0.036em, 1.5px) rgba(237, 237, 237, 0.92);
           white-space: nowrap;
         }
 

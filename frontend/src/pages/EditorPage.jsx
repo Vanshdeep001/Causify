@@ -21,6 +21,7 @@ import Whiteboard from '../components/Editor/Whiteboard';
 import BoardWatcher from '../components/Editor/board/BoardWatcher';
 import { BoardAlert, BoardFileChip } from '../components/Editor/board/BoardHeader';
 import MarioCompanion from '../components/Mario/MarioCompanion';
+import MarioPanel from '../components/Mario/MarioPanel';
 import { PixelSprite } from '../components/common/pixelArt';
 import { AGENT_PAL, AGENT_IDLE } from '../components/Mario/sprites';
 import { initials } from '../utils/initials';
@@ -1019,7 +1020,7 @@ const EditorPage = () => {
                 pads the sprite, RUN pads its label — so inheriting the row gap
                 stacked three separate spaces into one wide hole between them.
                 They are two halves of the same loop and should read as a pair. */}
-            <span style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: '2px', minHeight: '30px' /* his height, so the bar holds still when he leaves */ }}>
               {!marioOpen && (
                 <button
                   onClick={toggleMario}
@@ -1116,6 +1117,7 @@ const EditorPage = () => {
             )}
             <TerminalPanel />
           </div>
+          <MarioPanel />
         </div>
       </div>
 

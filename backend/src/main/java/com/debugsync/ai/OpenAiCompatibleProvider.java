@@ -22,6 +22,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public abstract class OpenAiCompatibleProvider implements LlmProvider {
 
@@ -53,7 +55,8 @@ public abstract class OpenAiCompatibleProvider implements LlmProvider {
 
     /** Model ids that exist but cannot answer a chat completion. */
     private static final List<String> NOT_CHAT = List.of(
-            "whisper", "tts", "embed", "guard", "moderation", "rerank", "stt", "distil"
+            "whisper", "tts", "embed", "guard", "moderation", "rerank", "stt", "distil",
+            "dall-e", "image", "realtime", "transcribe", "sora"
     );
 
     /**
@@ -91,12 +94,18 @@ public abstract class OpenAiCompatibleProvider implements LlmProvider {
     }
 
     @Override
-    public String suggestModel(String apiKey) {
+    public List<String> chatModels(String apiKey) {
         List<String> chat = new ArrayList<>();
         for (String id : listModels(apiKey)) {
             String lower = id.toLowerCase(Locale.ROOT);
             if (NOT_CHAT.stream().noneMatch(lower::contains)) chat.add(id);
         }
+        return chat;
+    }
+
+    @Override
+    public String suggestModel(String apiKey) {
+        List<String> chat = chatModels(apiKey);
         if (chat.isEmpty()) return null;
 
         for (String want : PREFERRED) {
@@ -133,11 +142,9 @@ public abstract class OpenAiCompatibleProvider implements LlmProvider {
     public String complete(String apiKey, String model, String prompt, int maxTokens,
                            double temperature, boolean preferSpeed) throws Exception {
 
-        boolean usingDefault = (model == null || model.isBlank());
-        String resolvedModel = usingDefault ? defaultModel() : model;
+        String resolvedModel = (model == null || model.isBlank()) ? defaultModel() : model;
 
         ObjectNode body = MAPPER.createObjectNode();
-        body.put("model", resolvedModel);
         body.put("max_tokens", maxTokens);
         body.put("temperature", temperature);
 
@@ -155,30 +162,160 @@ public abstract class OpenAiCompatibleProvider implements LlmProvider {
         messages.add(message);
         body.set("messages", messages);
 
+        return send(apiKey, model, body, 90).text();
+    }
+
+    @Override
+    public ChatReply chat(String apiKey, String model, String system, List<ChatMessage> turns, int maxTokens)
+            throws Exception {
+        return chat(apiKey, model, system, turns, maxTokens, null);
+    }
+
+    @Override
+    public ChatReply chat(String apiKey, String model, String system, List<ChatMessage> turns, int maxTokens,
+                          JsonNode tools) throws Exception {
+        ArrayNode messages = MAPPER.createArrayNode();
+        messages.addObject().put("role", "system").put("content", system);
+        for (ChatMessage turn : turns) {
+            messages.addObject().put("role", turn.role()).put("content", turn.content());
+        }
+        ObjectNode body = MAPPER.createObjectNode();
+        body.put("max_tokens", maxTokens);
+        body.put("temperature", 0.2);
+        body.set("messages", messages);
+        if (tools != null && tools.isArray() && !tools.isEmpty()) {
+            ArrayNode offered = body.putArray("tools");
+            for (JsonNode tool : tools) offered.addObject().put("type", "function").set("function", tool);
+        }
+        return send(apiKey, model, body, 150);
+    }
+
+    private ChatReply send(String apiKey, String model, ObjectNode body, int timeoutSeconds) throws Exception {
+        boolean usingDefault = (model == null || model.isBlank());
+        String resolvedModel = usingDefault ? defaultModel() : model;
+        body.put("model", resolvedModel);
+
+        HttpResponse<String> response = post(apiKey, body, timeoutSeconds);
+        for (int attempt = 0; response.statusCode() != 200 && attempt < 4; attempt++) {
+            if (body.has("tools")) {
+                String rescued = rescueToolRequest(response.body());
+                if (rescued != null) return new ChatReply(rescued, 0, 0, false);
+            }
+            if (!adapt(body, response, attempt)) break;
+            response = post(apiKey, body, timeoutSeconds);
+        }
+
+        if (response.statusCode() != 200) {
+            String reason = describeFailure(response.statusCode(), response.body(), resolvedModel, usingDefault);
+            throw isModelGone(response) ? LlmException.modelGone(reason) : new LlmException(reason);
+        }
+
+        JsonNode root = MAPPER.readTree(response.body());
+        JsonNode choice = root.path("choices").path(0);
+        StringBuilder text = new StringBuilder(choice.path("message").path("content").asText(""));
+        if ("null".contentEquals(text)) text.setLength(0);
+        for (JsonNode call : choice.path("message").path("tool_calls")) {
+            text.append('\n').append(asText(call.path("function")));
+        }
+        JsonNode usage = root.path("usage");
+        return new ChatReply(text.toString().isBlank() ? null : text.toString(),
+                usage.path("prompt_tokens").asInt(), usage.path("completion_tokens").asInt(),
+                "length".equals(choice.path("finish_reason").asText()));
+    }
+
+    private static boolean isModelGone(HttpResponse<String> response) {
+        return response.statusCode() == 404
+                || response.body().contains("decommissioned") || response.body().contains("model_not_found");
+    }
+
+    /**
+     * Change the request into one this provider accepts.
+     *
+     * @return false when nothing about the request explains the refusal
+     */
+    private boolean adapt(ObjectNode body, HttpResponse<String> response, int attempt) {
+        int status = response.statusCode();
+        if (status != 400 && status != 404 && status != 422) return false;
+        String complaint = response.body();
+
+        // The model garbled its own request for a tool. Asking again usually works.
+        if (complaint.contains("tool_use_failed") || complaint.contains("model called a tool")) return attempt < 2;
+
+        /* OpenAI's reasoning models renamed one of these fields and refuse the
+         * other. They say which, so correct it and ask again. */
+        boolean changed = false;
+        if (complaint.contains("max_completion_tokens") && body.has("max_tokens")) {
+            body.set("max_completion_tokens", body.remove("max_tokens"));
+            changed = true;
+        }
+        if ((complaint.contains("temperature") || changed) && body.has("temperature")) {
+            body.remove("temperature");
+            changed = true;
+        }
+        // A model without tool support still understands them written in the prompt.
+        String lower = complaint.toLowerCase(Locale.ROOT);
+        if (!changed && body.has("tools") && (lower.contains("tool") || lower.contains("function"))) {
+            body.remove("tools");
+            changed = true;
+        }
+        return changed;
+    }
+
+    private static final Pattern FUNCTION_TAG =
+            Pattern.compile("<function=([\\w.-]+)[>\\s(]*(\\{.*?})[)\\s]*</function>", Pattern.DOTALL);
+
+    /**
+     * Groq refuses a reply whose tool request it could not match, but includes
+     * what the model wrote. That is normally a perfectly clear request.
+     */
+    private static String rescueToolRequest(String errorBody) {
+        try {
+            String written = MAPPER.readTree(errorBody).at("/error/failed_generation").asText("").trim();
+            if (written.isEmpty()) return null;
+            StringBuilder out = new StringBuilder();
+            if (written.startsWith("{") || written.startsWith("[")) {
+                JsonNode parsed = MAPPER.readTree(written);
+                for (JsonNode call : parsed.isArray() ? parsed : MAPPER.createArrayNode().add(parsed)) {
+                    if (call.path("name").asText("").isBlank()) return null;
+                    out.append(asText(call)).append('\n');
+                }
+            } else {
+                Matcher m = FUNCTION_TAG.matcher(written);
+                while (m.find()) {
+                    out.append(asText(MAPPER.createObjectNode().put("name", m.group(1)).put("arguments", m.group(2)))).append('\n');
+                }
+            }
+            return out.length() == 0 ? null : out.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** A tool request in the one format the agent reads. */
+    private static String asText(JsonNode call) {
+        JsonNode args = call.has("arguments") ? call.path("arguments") : call.path("parameters");
+        ObjectNode flat = MAPPER.createObjectNode();
+        try {
+            JsonNode parsed = args.isTextual() && !args.asText().isBlank() ? MAPPER.readTree(args.asText()) : args;
+            if (parsed instanceof ObjectNode fields) flat.setAll(fields);
+            flat.put("name", call.path("name").asText());
+            // Escaped so a value containing a tag cannot end the request early.
+            return "<tool>" + MAPPER.writeValueAsString(flat).replace("<", "\\u003c") + "</tool>";
+        } catch (Exception e) {
+            return "<tool>" + args.asText().replace("<", "\\u003c") + "</tool>"; // the agent tells the model it was not valid
+        }
+    }
+
+    private HttpResponse<String> post(String apiKey, ObjectNode body, int timeoutSeconds) throws Exception {
         HttpRequest.Builder req = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl() + "/chat/completions"))
                 .header("Content-Type", "application/json")
                 .header("Authorization", "Bearer " + apiKey)
                 .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(body)))
-                .timeout(Duration.ofSeconds(90));
+                .timeout(Duration.ofSeconds(timeoutSeconds));
         extraHeaders().forEach(req::header);
 
-        HttpResponse<String> response = HTTP.send(req.build(), HttpResponse.BodyHandlers.ofString());
-
-        if (response.statusCode() != 200) {
-            throw new LlmException(describeFailure(
-                    response.statusCode(), response.body(), resolvedModel, usingDefault));
-        }
-
-        JsonNode root = MAPPER.readTree(response.body());
-        JsonNode choices = root.path("choices");
-        if (!choices.isArray() || choices.isEmpty()) return null;
-
-        JsonNode content = choices.get(0).path("message").path("content");
-        if (content.isMissingNode() || content.isNull()) return null;
-
-        String text = content.asText();
-        return text.isBlank() ? null : text;
+        return HTTP.send(req.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     /**
@@ -212,7 +349,7 @@ public abstract class OpenAiCompatibleProvider implements LlmProvider {
             case 429 -> displayName() + " is rate-limiting or out of quota"
                     + (detail.isBlank() ? "." : ": " + detail);
             case 402 -> displayName() + " reports insufficient credit for this request.";
-            default -> displayName() + " returned status " + status + (detail.isBlank() ? "." : ": " + detail);
+            default -> displayName() + " could not answer (status " + status + ")" + (detail.isBlank() ? "." : ": " + detail);
         };
     }
 
@@ -233,6 +370,6 @@ public abstract class OpenAiCompatibleProvider implements LlmProvider {
 
     protected static String trim(String s) {
         String t = s.trim().replaceAll("\\s+", " ");
-        return t.length() <= 240 ? t : t.substring(0, 240) + "…";
+        return t.length() <= 400 ? t : t.substring(0, 400) + "…";
     }
 }

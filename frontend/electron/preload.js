@@ -50,7 +50,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   workspace: {
     open: () => ipcRenderer.invoke('workspace:open'),
     reopen: (dirPath) => ipcRenderer.invoke('workspace:reopen', dirPath),
-    saveAs: (suggestedName, content) => ipcRenderer.invoke('workspace:save-as', suggestedName, content),
+    saveAs: (suggestedName, content, options) => ipcRenderer.invoke('workspace:save-as', suggestedName, content, options),
     list: (root) => ipcRenderer.invoke('workspace:list', root),
     readAll: (root) => ipcRenderer.invoke('workspace:read-all', root),
     materialize: (files) => ipcRenderer.invoke('workspace:materialize', files),
@@ -59,7 +59,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     read: (filePath) => ipcRenderer.invoke('workspace:read', filePath),
     write: (filePath, content) => ipcRenderer.invoke('workspace:write', filePath, content),
     create: (targetPath, isFolder) => ipcRenderer.invoke('workspace:create', targetPath, isFolder),
-    remove: (targetPath) => ipcRenderer.invoke('workspace:delete', targetPath),
+    remove: (targetPath, options) => ipcRenderer.invoke('workspace:delete', targetPath, options),
     rename: (fromPath, toPath) => ipcRenderer.invoke('workspace:rename', fromPath, toPath),
   },
 

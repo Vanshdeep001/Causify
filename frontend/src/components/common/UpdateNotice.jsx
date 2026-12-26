@@ -11,7 +11,7 @@
 import React, { useEffect, useState } from 'react';
 import useEditorStore from '../../store/useEditorStore';
 
-const WHATS_NEW = 'Drawings on the whiteboard can now be linked to your code and tell you when it changes. Everyone in a session gets the whole project as soon as the owner opens it.';
+const WHATS_NEW = 'Mario now has his own chat: ask about your project, let him change files and approve the result, or have him draw it on the whiteboard. You can also save drawings as images. Sessions are more secure, so everyone in one needs this version.';
 
 const SEEN_KEY = 'causify-last-version';
 

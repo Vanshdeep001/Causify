@@ -406,6 +406,14 @@ const FileExplorer = ({ onToggle }) => {
      effect that otherwise blanks the form. A ref rather than state because it
      has to be readable in that same commit, before any re-render. */
   const rejoinPrefillRef = useRef(null);
+  /* A join that does not go through puts the app back where it was: its own
+     backend normally, or the host being rejoined. Forgetting that host over a
+     mistyped password would leave a guest with no way back. */
+  const originBeforeJoinRef = useRef('');
+  const undoJoinOrigin = () => {
+    if (useEditorStore.getState().sessionId && originBeforeJoinRef.current) setOrigin(originBeforeJoinRef.current);
+    else resetOrigin();
+  };
   // True from the instant an admission is spent until the join settles.
   const admittingRef = useRef(false);
   /* Whether the code we are joining with turned out to name a host. Set when the
@@ -456,11 +464,11 @@ const FileExplorer = ({ onToggle }) => {
           completeJoin(waiting.sessionId, waiting.requestId);
         } else if (status === 'denied') {
           setWaiting(null);
-          resetOrigin();
+          undoJoinOrigin();
           setErrorMsg('NOT ADMITTED: The session owner declined your request.');
         } else if (status === 'expired') {
           setWaiting(null);
-          resetOrigin();
+          undoJoinOrigin();
           setErrorMsg('REQUEST EXPIRED: Nobody answered. Ask the owner and try again.');
         }
       } catch {
@@ -503,10 +511,14 @@ const FileExplorer = ({ onToggle }) => {
 
   /* The banner asked for the join form, for the session already loaded. */
   useEffect(() => {
-    if (!rejoinRequested) return;
     const store = useEditorStore.getState();
+    // This panel is rebuilt each time the sidebar is reopened, so an old
+    // request must not bring the form back once it has been dealt with.
+    if (!rejoinRequested || !store.reauthNeeded) return;
     rejoinPrefillRef.current = {
-      id: store.joinCode || store.sessionId || '',
+      // The saved session is only an id; the host's address is added so the
+      // code still works when nobody can look the address up.
+      id: store.joinCode || buildJoinCode(store.sessionId, getOrigin()),
       username: store.currentUser?.username || '',
     };
     setPanel('join');
@@ -618,6 +630,7 @@ const FileExplorer = ({ onToggle }) => {
     // Cleared up front so a second attempt can never be explained by what the
     // first one turned out to be.
     hostlessRef.current = false;
+    originBeforeJoinRef.current = getOrigin();
     try {
       // Where the host actually is, settled before the first request goes out.
       //
@@ -651,7 +664,7 @@ const FileExplorer = ({ onToggle }) => {
       admittingRef.current = false;
       setWaiting({ sessionId: parsedId, requestId: knock.requestId, since: Date.now() });
     } catch (err) {
-      resetOrigin();
+      undoJoinOrigin();
       setErrorMsg(joinErrorMessage(err, { hostless: hostlessRef.current }));
     } finally {
       setIsLoading(false);
@@ -730,7 +743,7 @@ const FileExplorer = ({ onToggle }) => {
     } catch (err) {
       // A failed join must not leave the app pointed at someone else's
       // machine, or every later request would go to a host we never reached.
-      resetOrigin();
+      undoJoinOrigin();
       setWaiting(null);
       setErrorMsg(joinErrorMessage(err, { hostless: hostlessRef.current }));
     } finally {
@@ -1139,7 +1152,14 @@ const FileExplorer = ({ onToggle }) => {
 
       try {
         const result = await window.electronAPI.workspace.remove(absolutePathFor(path));
-        if (result?.deleted) removeFile(path);
+        if (result?.deleted) {
+          removeFile(path);
+          // Everyone else in the session has a copy too.
+          if (sessionId) {
+            deleteFile(sessionId, path).catch(() => { /* session sync best-effort */ });
+            if (currentUser) sendFileDelete(sessionId, currentUser.id, path);
+          }
+        }
       } catch (err) {
         setErrorMsg(`COULD NOT DELETE: ${err.message}`);
       }
@@ -2086,7 +2106,7 @@ const FileExplorer = ({ onToggle }) => {
             Project Files; Alt+N / Alt+J can still summon the forms.
             Hidden while a new-file input is active so the input sits at
             the top of the sidebar instead of below the fold. */}
-        {!sessionId && (Object.keys(files).length === 0 || panel) && !newItem && (
+        {(sessionId ? panel === 'join' : (Object.keys(files).length === 0 || panel)) && !newItem && (
           <div style={{
             padding: '22px 16px',
             display: 'flex',
@@ -2335,8 +2355,10 @@ const FileExplorer = ({ onToggle }) => {
                   onClick={async () => {
                     const w = waiting;
                     setWaiting(null);
-                    resetOrigin();
-                    try { await cancelKnock(w.sessionId, w.requestId); } catch { /* the request expires on its own */ }
+                    // Told first, while the app is still pointed at the host.
+                    const told = cancelKnock(w.sessionId, w.requestId).catch(() => { /* the request expires on its own */ });
+                    undoJoinOrigin();
+                    await told;
                   }}
                 >
                   ✕ Stop waiting

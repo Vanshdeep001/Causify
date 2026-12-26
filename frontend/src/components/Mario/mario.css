@@ -1,0 +1,361 @@
+/* mario.css — the chat panel (.mp) and the key screen (.mk) */
+
+.mp, .mk { --mp-pixel: 'Mario Pixel', var(--font-body); }
+.mp {
+  width: clamp(300px, 27vw, 400px);
+  flex-shrink: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--s1);
+  border-left: 1px solid var(--line);
+  font-family: var(--font-body);
+  color: var(--t1);
+  animation: mp-in 0.22s ease-out;
+}
+@keyframes mp-in { from { opacity: 0; } }
+/* :where keeps this weaker than any class, so panels shown inside keep their own buttons. */
+:where(.mp, .mk) button { font: inherit; color: inherit; cursor: pointer; }
+:where(.mp, .mk) button:disabled { cursor: default; }
+.mp button:focus-visible, .mk button:focus-visible, .mk a:focus-visible { outline: 2px solid var(--t1); outline-offset: 1px; }
+
+/* ── The stage: he stands on its dashed ground ── */
+.mp-stage {
+  position: relative;
+  height: 80px;
+  flex-shrink: 0;
+  padding: 0 12px 0 72px;
+  display: flex;
+  align-items: center;
+}
+.mp-stage::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 4px;
+  background: repeating-linear-gradient(90deg, var(--t4) 0 10px, transparent 10px 13px);
+}
+.mp-stage-text { flex: 1; min-width: 0; padding-top: 8px; }
+.mp-stage-text p {
+  margin: 0 0 4px;
+  padding-right: 78px; /* the three buttons in the corner */
+  font: 600 0.94rem/1.2 var(--mp-pixel);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.mp-stage-text p.is-busy { color: var(--t2); }
+/* When he speaks, his bubble takes this spot. */
+body:has(.mario-agent.on-stage .mario-bubble) .mp-stage-text { visibility: hidden; }
+.mp-model {
+  max-width: 100%;
+  padding: 0;
+  background: none;
+  border: none;
+  border-bottom: 1px dashed var(--t4);
+  color: var(--t3);
+  font-family: var(--font-code);
+  font-size: 0.62rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mp-model:hover { color: var(--t1); }
+.mp-model.is-off { color: var(--amber); }
+.mp-tools { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; }
+.mp-tools button { width: 24px; height: 22px; padding: 0; background: none; border: none; border-radius: 4px; color: var(--t3); font-size: 0.7rem; }
+.mp-tools button:hover { background: var(--s4); color: var(--t1); }
+.mp-dots { display: inline-flex; gap: 3px; margin-left: 6px; }
+.mp-dots i { width: 3px; height: 3px; background: currentColor; animation: mp-dot 1.1s infinite; }
+.mp-dots i:nth-child(2) { animation-delay: 0.15s; }
+.mp-dots i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes mp-dot { 0%, 60%, 100% { opacity: 0.25; } 30% { opacity: 1; } }
+
+/* ── Conversation ── */
+.mp-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 12px 8px; }
+.mp-msg { margin-bottom: 14px; font-size: 0.74rem; line-height: 1.55; }
+/* Four offset shadows leave the corners out: that is how a pixel box is rounded. */
+.mp-msg.is-user, .mp-box { --b: #F5F5F5; box-shadow: 0 -2px var(--b), 0 2px var(--b), -2px 0 var(--b), 2px 0 var(--b); }
+.mp-msg.is-user {
+  position: relative;
+  width: fit-content;
+  max-width: 86%;
+  margin: 2px 9px 17px auto;
+  padding: 4px 10px 5px;
+  background: #F5F5F5;
+  color: #0A0A0A;
+  font: 400 0.86rem/1.35 var(--mp-pixel);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* The tail, in three steps down to the right. */
+.mp-msg.is-user::after {
+  content: '';
+  position: absolute;
+  right: -2px;
+  bottom: -6px;
+  width: 4px;
+  height: 4px;
+  background: #F5F5F5;
+  box-shadow: -4px 0 #F5F5F5, 2px 2px #F5F5F5;
+}
+/* His side is the box a game character talks in. */
+.mp-box { position: relative; margin: 11px 2px 2px; padding: 14px 11px 10px; background: #0A0A0A; }
+.mp-box::before {
+  content: 'Mario';
+  position: absolute;
+  top: -10px;
+  left: 8px;
+  padding: 0 7px 1px;
+  background: #F5F5F5;
+  color: #0A0A0A;
+  font: 600 0.72rem/1.25 var(--mp-pixel);
+}
+.mp-box.is-chat { width: fit-content; min-width: 120px; font: 400 0.9rem/1.4 var(--mp-pixel); }
+.mp-box.is-chat::after { content: ''; position: absolute; right: 6px; bottom: 5px; width: 8px; height: 5px; background: #F5F5F5; clip-path: polygon(0 0, 100% 0, 100% 34%, 80% 34%, 80% 67%, 60% 67%, 60% 100%, 40% 100%, 40% 67%, 20% 67%, 20% 34%, 0 34%); }
+.mp-steps { margin-bottom: 8px; font-family: var(--font-code); font-size: 0.64rem; color: var(--t3); }
+.mp-steps-toggle { padding: 0; margin-bottom: 4px; background: none; border: none; color: var(--t3); }
+.mp-steps-toggle:hover { color: var(--t1); }
+.mp-step { display: grid; grid-template-columns: 14px 1fr; padding: 2px 0; }
+.mp-step-mark { padding-top: 4px; font-size: 0.6rem; line-height: 1; }
+.mp-step-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-step-why { grid-column: 2; color: var(--amber); white-space: normal; overflow-wrap: anywhere; }
+.mp-note { margin: 0; color: var(--t3); }
+.mp-failed { --b: #8A8A8A; margin: 4px 2px; padding: 11px; background: #0A0A0A; box-shadow: 0 -2px var(--b), 0 2px var(--b), -2px 0 var(--b), 2px 0 var(--b); }
+.mp-failed-say { display: flex; gap: 11px; }
+.mp-failed-foe { flex-shrink: 0; padding-top: 2px; }
+.mp-failed h4 { margin: 0 0 3px; font: 600 0.94rem/1.25 var(--mp-pixel); letter-spacing: 0; text-transform: none; color: var(--t1); }
+.mp-failed p { margin: 0; font-size: 0.76rem; line-height: 1.5; color: var(--t2); overflow-wrap: anywhere; }
+.mp-failed-do { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.mp-failed-do button { padding: 4px 12px; background: var(--s4); border: none; color: var(--t1); font: 600 0.8rem/1.3 var(--mp-pixel); box-shadow: inset -2px -2px #0A0A0A; }
+.mp-failed-do .is-main { background: #F5F5F5; color: #0A0A0A; box-shadow: inset -2px -2px #9A9A9A; }
+.mp-failed-do button:active { box-shadow: inset 2px 2px #6A6A6A; }
+.mp-failed details { margin-top: 9px; font-size: 0.66rem; color: var(--t3); }
+.mp-failed summary { width: fit-content; cursor: pointer; }
+.mp-failed summary:hover { color: var(--t1); }
+.mp-failed details p { margin-top: 4px; font-size: 0.66rem; color: var(--t3); }
+.mp-proposal { margin: 0 0 16px; }
+
+/* ── The files he wants to change ── */
+.mc { --b: #F5F5F5; margin: 12px 2px 4px; background: #0A0A0A; box-shadow: 0 -2px var(--b), 0 2px var(--b), -2px 0 var(--b), 2px 0 var(--b); }
+.mc.is-applied, .mc.is-undone, .mc.is-discarded { --b: #4A4A4A; }
+.mc.is-undone ul, .mc.is-discarded ul { opacity: 0.5; }
+.mc h4 { margin: 0; padding: 7px 10px 5px; font: 600 0.78rem/1.3 var(--font-body); letter-spacing: 0; text-transform: none; color: var(--t1); }
+.mc ul { margin: 0; padding: 0; list-style: none; }
+.mc > ul { max-height: 340px; overflow-y: auto; }
+.mc-row > button { width: 100%; display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: none; border: none; text-align: left; }
+.mc-row > button:not(:disabled):hover { background: var(--s3); }
+.mc-row i { width: 16px; height: 16px; flex-shrink: 0; display: grid; place-items: center; background: var(--s4); color: var(--t1); font: 600 0.72rem/1 var(--font-code); }
+.mc-row.is-new i { background: #F5F5F5; color: #0A0A0A; }
+.mc-name { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 7px; font-size: 0.74rem; }
+.mc-name b { flex-shrink: 0; max-width: 75%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-name small { min-width: 0; color: var(--t3); font-size: 0.64rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-row.is-delete b { text-decoration: line-through; }
+.mc-count { flex-shrink: 0; display: flex; gap: 6px; font: 500 0.64rem/1 var(--font-code); color: var(--t2); }
+.mc-count .is-less { color: var(--t3); }
+.mc-diff { max-height: 260px; margin: 2px 0 6px; padding: 6px 0; overflow: auto; background: var(--s0); font: 400 0.64rem/1.55 var(--font-code); }
+.mc-diff span { display: block; width: max-content; min-width: 100%; box-sizing: border-box; padding: 0 10px 0 24px; text-indent: -14px; white-space: pre; }
+.mc-diff .is-add { background: rgba(255, 255, 255, 0.07); color: var(--t1); }
+.mc-diff .is-del { color: var(--t3); }
+.mc-diff .is-add::before { content: '+ '; }
+.mc-diff .is-del::before { content: '- '; }
+.mc-diff em { display: block; padding: 4px 10px 0; color: var(--t3); }
+.mc .mc-inside { padding: 0 10px 6px 34px; color: var(--t3); font-size: 0.66rem; overflow-wrap: anywhere; }
+.mc-error, .mc-where { margin: 0; padding: 4px 10px; font-size: 0.7rem; line-height: 1.4; color: var(--t2); overflow-wrap: anywhere; }
+.mc-error { color: var(--amber); }
+.mc-do { display: flex; gap: 6px; padding: 6px 10px 9px; }
+.mc-do button { padding: 4px 12px; background: var(--s4); border: none; color: var(--t1); font: 600 0.8rem/1.3 var(--mp-pixel); box-shadow: inset -2px -2px #0A0A0A; }
+.mc-do .mc-apply { flex: 1; background: #F5F5F5; color: #0A0A0A; box-shadow: inset -2px -2px #9A9A9A; }
+.mc-do button:active { box-shadow: inset 2px 2px #6A6A6A; }
+
+/* ── Answers ── */
+.mp-md > :first-child { margin-top: 0; }
+.mp-md > :last-child { margin-bottom: 0; }
+.mp-md { overflow-wrap: anywhere; }
+.mp-md p, .mp-md ul, .mp-md ol { margin: 0 0 10px; }
+.mp-md ul, .mp-md ol { padding-left: 20px; }
+.mp-md ul { list-style: square; }
+.mp-md ol { list-style: decimal; }
+.mp-md li { margin-bottom: 4px; }
+.mp-md li::marker { color: var(--t3); }
+.mp-md h1, .mp-md h2, .mp-md h3, .mp-md h4 { margin: 14px 0 6px; font: 600 0.94rem/1.3 var(--mp-pixel); letter-spacing: 0; text-transform: none; }
+.mp-md strong { font-weight: 600; }
+.mp-md a { color: var(--t1); text-decoration: underline; text-underline-offset: 2px; }
+.mp-md blockquote { margin: 0 0 10px; padding-left: 12px; border-left: 2px solid var(--line-strong); color: var(--t2); }
+.mp-md code { font-family: var(--font-code); font-size: 0.67rem; background: var(--s4); padding: 1px 4px; border-radius: 3px; }
+.mp .mp-file { display: inline; padding: 0 1px; background: none; border: none; border-bottom: 1px solid var(--t3); font-family: var(--font-code); font-size: 0.67rem; text-align: left; overflow-wrap: anywhere; }
+.mp .mp-file:hover { background: #F5F5F5; color: #0A0A0A; }
+.mp-code { position: relative; margin: 0 0 12px; }
+.mp-code pre { margin: 0; padding: 9px 10px; overflow-x: auto; background: var(--s0); border: 1px solid var(--line); border-radius: 4px; }
+.mp-code pre code { padding: 0; background: none; line-height: 1.55; overflow-wrap: normal; }
+.mp-copy { position: absolute; top: 6px; right: 6px; padding: 2px 8px; background: var(--s3); border: 1px solid var(--line-strong); border-radius: 3px; font-size: 0.64rem; opacity: 0; }
+.mp-code:hover .mp-copy, .mp-copy:focus-visible { opacity: 1; }
+.mp-table { overflow-x: auto; margin-bottom: 12px; }
+.mp-table table { border-collapse: collapse; font-size: 0.74rem; }
+.mp-table th, .mp-table td { padding: 5px 10px; text-align: left; border: 1px solid var(--line-strong); overflow-wrap: normal; }
+.mp-table th { font-weight: 600; background: var(--s2); }
+
+/* ── Writing to him ── */
+.mp-composer { position: relative; flex-shrink: 0; padding: 6px 10px 8px; }
+.mp-field { display: flex; align-items: flex-end; gap: 6px; padding: 4px 4px 4px 10px; --b: #4A4A4A; margin: 2px; background: var(--s0); box-shadow: 0 -2px var(--b), 0 2px var(--b), -2px 0 var(--b), 2px 0 var(--b); }
+.mp-field:focus-within { --b: #F5F5F5; }
+.mp-field textarea { flex: 1; min-width: 0; padding: 4px 0; resize: none; background: none; border: none; outline: none; color: var(--t1); font: 400 0.86rem/1.35 var(--mp-pixel); }
+.mp-field textarea::placeholder { color: var(--t3); }
+.mp-send { width: 26px; height: 26px; flex-shrink: 0; padding: 0; background: #F5F5F5; color: #0A0A0A; border: none; font-size: 0.6rem; box-shadow: inset -2px -2px #9A9A9A; }
+.mp-send:active:not(:disabled) { box-shadow: inset 2px 2px #9A9A9A; }
+.mp-send:disabled { background: var(--s4); color: var(--t3); box-shadow: inset -2px -2px #0A0A0A; }
+.mp-send.is-stop i { display: block; width: 10px; height: 10px; margin: auto; background: #0A0A0A; }
+.mp-hint { display: flex; gap: 12px; white-space: nowrap; margin-top: 7px; font: 400 0.7rem/1.2 var(--mp-pixel); color: var(--t3); }
+.mp-hint b { font-family: var(--font-code); color: var(--t2); }
+.mp-usage { flex: 1; min-width: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; }
+.mp-menu { position: absolute; left: 12px; right: 12px; bottom: calc(100% - 4px); z-index: 5; padding: 4px; background: var(--s3); border: 1px solid var(--line-strong); border-radius: 6px; box-shadow: var(--shadow-brutal-sm); }
+.mp-menu button { width: 100%; display: flex; gap: 10px; align-items: baseline; padding: 6px 9px; background: none; border: none; border-radius: 4px; text-align: left; font-size: 0.74rem; }
+.mp-menu button.is-active { background: var(--s0); }
+.mp-menu b { font-weight: 500; flex-shrink: 0; }
+.mp-menu span { min-width: 0; color: var(--t3); font-size: 0.68rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── The world ── */
+.mw { display: flex; flex-direction: column; padding-bottom: 0; }
+.mw > * { flex-shrink: 0; }
+.mw-title { margin: 4px 0 12px; font: 400 clamp(1.6rem, 2.1vw, 2rem)/0.98 'Bungee Shade', var(--mp-pixel); letter-spacing: 0; text-transform: uppercase; color: #F5F5F5; }
+/* Its own layer, or Windows tints the thin outlines red and blue. */
+.mw-title span { display: block; width: fit-content; will-change: transform; }
+.mw-title span + span { margin-left: 0.9em; }
+.mw-tip { margin: 0; font: 400 0.9rem/1.4 var(--mp-pixel); color: var(--t2); }
+
+.mw-path { display: grid; }
+.mw-level { position: relative; display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 12px; align-items: center; padding: 6px 8px 6px 4px; background: none; border: none; text-align: left; }
+/* The trail between one block and the next. */
+.mw-level + .mw-level::before { content: ''; position: absolute; left: 19px; top: -6px; width: 3px; height: 12px; background: repeating-linear-gradient(#6E6E6E 0 3px, transparent 3px 4.5px); }
+.mw-spot { position: relative; width: 32px; height: 32px; }
+.mw-block { position: absolute; z-index: 1; inset: 0; display: grid; place-items: center; background: #C9C9C9; box-shadow: inset 2px 2px #FFFFFF, inset -2px -2px #7A7A7A; }
+.is-foe .mw-block { background: none; box-shadow: none; }
+.mw-coin { position: absolute; left: 10px; top: 4px; opacity: 0; }
+.mw-sign { display: grid; gap: 1px; min-width: 0; }
+.mw-sign b { width: fit-content; max-width: 100%; padding: 0 5px; margin-left: -5px; font: 600 1rem/1.25 var(--mp-pixel); }
+.mw-sign > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.67rem; color: var(--t2); }
+.mw-level:hover b, .mw-level:focus-visible b { background: #F5F5F5; color: #0A0A0A; }
+
+.mw-coins { display: inline-flex; gap: 6px; padding: 8px 2px 4px; }
+
+/* Takes only the height left over, down to none. */
+.mw .mw-scenery { position: relative; flex: 1 1 0; min-height: 0; max-height: 108px; margin: auto -12px 0; overflow: hidden; }
+.mw-scenery svg { display: block; }
+.mw-scenery > svg { position: absolute; bottom: 0; width: 100%; height: 108px; }
+.mw-scenery .cloud { fill: #262626; }
+.mw-scenery .hill { fill: #202020; }
+.mw-scenery .hill.is-near { fill: #2A2A2A; }
+.mw-scenery .eyes { fill: #0F0F0F; }
+.mw-scenery .ground { fill: #4A4A4A; }
+.mw-scenery .mortar { stroke: #161616; stroke-width: 3; fill: none; }
+.mw-foe { position: absolute; left: 44%; bottom: 23px; cursor: pointer; transform-origin: 50% 100%; }
+.mw-foe.is-flat { scale: 1.25 0.25; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .mw-title span { animation: mw-drop 0.45s steps(6) backwards; }
+  .mw-title span + span { animation-delay: 0.12s; }
+  .mw-level { animation: mw-drop 0.32s steps(5) backwards; }
+  .mw-level:nth-child(1) { animation-delay: 0.2s; }
+  .mw-level:nth-child(2) { animation-delay: 0.28s; }
+  .mw-level:nth-child(3) { animation-delay: 0.36s; }
+  .mw-level:nth-child(4) { animation-delay: 0.44s; }
+  .is-foe .mw-block { animation: mw-waddle 0.7s steps(1) infinite; }
+  .mw-level:hover .mw-block, .mw-level:focus-visible .mw-block { animation: mw-bump 0.24s ease-out; }
+  .mw-level:hover .mw-coin, .mw-level:focus-visible .mw-coin { animation: mw-pop 0.55s ease-out; }
+  .mw-coins svg { animation: mw-spin 0.9s steps(6) infinite; }
+  .mw-coins svg:nth-child(2) { animation-delay: 0.12s; }
+  .mw-coins svg:nth-child(3) { animation-delay: 0.24s; }
+  .mw-scenery .cloud { animation: mw-drift 26s linear infinite alternate; }
+  .mw-scenery .cloud.is-far { animation-duration: 40s; animation-direction: alternate-reverse; }
+  /* Turns round before the edge at any width. */
+  .mw-foe { animation: mw-patrol 15s linear infinite alternate; }
+  .mw-foe svg { animation: mw-waddle 0.5s steps(1) infinite; }
+  .mw-foe.is-flat, .mw-foe.is-flat svg { animation-play-state: paused; }
+  .mp-msg.is-user { animation: mw-say 0.2s steps(4) backwards; transform-origin: 100% 100%; }
+  .mp-box { animation: mw-say 0.24s steps(5) backwards; transform-origin: 0 0; }
+  .mp-box.is-chat::after { animation: mw-blink 1s steps(1) infinite; }
+}
+@keyframes mw-drop { from { opacity: 0; transform: translateY(-18px); } }
+@keyframes mw-bump { 45% { transform: translateY(-8px); } }
+@keyframes mw-pop { 0% { opacity: 1; transform: translateY(0); } 60% { opacity: 1; transform: translateY(-22px); } 100% { opacity: 0; transform: translateY(-16px); } }
+@keyframes mw-spin { 0%, 100% { transform: scaleX(1); } 50% { transform: scaleX(0.15); } }
+@keyframes mw-drift { from { transform: translateX(-24px); } to { transform: translateX(48px); } }
+@keyframes mw-patrol { from { left: 14px; } to { left: calc(100% - 38px); } }
+@keyframes mw-waddle { 50% { transform: scaleX(-1) translateY(-1px); } }
+@keyframes mw-say { from { opacity: 0; transform: scale(0.7); } }
+@keyframes mw-blink { 50% { opacity: 0; } }
+
+/* ── Mario on the stage ── */
+.mario-agent.is-travelling { transition: left 0.45s ease-in-out, top 0.45s ease-in-out; }
+/* Three pixels a cell here rather than four; sizes in MarioCompanion must agree. */
+.mario-agent.on-stage { transform-origin: 0 0; }
+.mario-agent .mario-char { transform-origin: 0 0; }
+.mario-agent.on-stage .mario-char { scale: 0.75; }
+.mario-agent.is-travelling .mario-char { transition: scale 0.45s ease-in-out; }
+.mario-agent.on-stage .mario-char { cursor: pointer; }
+.mario-agent.on-stage .mario-bar { display: none; }
+.mario-agent.on-stage .mario-bubble { left: 62px; bottom: auto; top: 17px; translate: none; transform-origin: left center; width: max-content; max-width: 216px; white-space: normal; line-height: 1.25; }
+.mario-agent.on-stage .mario-bubble-tail { left: -4px; bottom: auto; top: 11px; margin: 0; }
+
+/* ── Keys ── */
+.mk { display: grid; gap: 20px; font-family: var(--font-body); color: var(--t1); font-size: 0.78rem; container-type: inline-size; }
+.mk section { display: grid; gap: 8px; min-width: 0; }
+.mk h4 { margin: 0 0 2px; font-family: 'Silkscreen', var(--font-code); font-size: 0.74rem; font-weight: 400; color: var(--t2); letter-spacing: 0; text-transform: none; }
+.mk-badge { width: 28px; height: 28px; flex-shrink: 0; display: grid; place-items: center; background: var(--s4); font-family: 'Silkscreen', var(--font-code); font-size: 0.66rem; box-shadow: inset -2px -2px 0 rgba(0, 0, 0, 0.45), inset 2px 2px 0 rgba(255, 255, 255, 0.08); }
+.is-on > .mk-badge, .mk-key.is-on .mk-badge { background: #F5F5F5; color: #0A0A0A; }
+.mk-key { display: flex; border: 1px solid var(--line); border-radius: 4px; background: var(--s2); }
+.mk-key.is-on { border-color: var(--t2); }
+.mk-key-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 9px 10px; background: none; border: none; text-align: left; }
+.mk-key-main:hover:not(:disabled) { background: var(--s4); }
+.mk-key-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.mk-key-text b { font-weight: 500; }
+.mk-key-text small { color: var(--t3); font-size: 0.68rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mk-key-state { color: var(--t3); font-size: 0.68rem; }
+.mk-key.is-on .mk-key-state { color: var(--emerald); }
+.mk-remove { padding: 0 11px; background: none; border: none; border-left: 1px solid var(--line); color: var(--t3); font-size: 0.7rem; }
+.mk-remove:hover, .mk-remove.is-sure { color: var(--crimson); }
+.mk-model { border: 1px solid var(--line); border-radius: 4px; background: var(--s2); min-width: 0; }
+.mk-model-now { width: 100%; display: flex; gap: 10px; align-items: baseline; padding: 9px 12px; background: none; border: none; text-align: left; }
+.mk-model-now span { color: var(--t3); }
+.mk-model-now b { flex: 1; min-width: 0; font-family: var(--font-code); font-weight: 500; font-size: 0.72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mk-model-now i { font-style: normal; color: var(--t3); }
+.mk-model-list { padding: 0 8px 8px; }
+.mk-model-scroll { max-height: 200px; overflow-y: auto; margin-top: 6px; }
+.mk-model-scroll button { width: 100%; padding: 5px 8px; background: none; border: none; border-radius: 3px; text-align: left; font-family: var(--font-code); font-size: 0.7rem; overflow-wrap: anywhere; }
+.mk-model-scroll button:hover:not(:disabled), .mk-model-scroll button.is-on { background: var(--s4); }
+.mk-providers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@container (min-width: 620px) { .mk-providers { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.mk-providers button { display: grid; grid-template-columns: 28px 1fr; column-gap: 10px; align-items: center; padding: 9px; background: var(--s2); border: 1px solid var(--line); border-radius: 4px; text-align: left; }
+.mk-providers button:hover { border-color: var(--t3); }
+.mk-providers button.is-on { border-color: var(--t1); }
+.mk-providers .mk-badge { grid-row: span 2; }
+.mk-providers b { font-weight: 500; font-size: 0.74rem; }
+.mk-providers small { color: var(--t3); font-size: 0.65rem; line-height: 1.35; }
+.mk-field { display: grid; gap: 5px; margin-top: 4px; }
+.mk-field > span { display: flex; justify-content: space-between; color: var(--t2); font-size: 0.72rem; }
+.mk a { color: var(--t1); text-underline-offset: 2px; }
+.mk input { width: 100%; min-width: 0; box-sizing: border-box; height: 34px; padding: 0 10px; background: var(--s0); border: 1px solid var(--line-strong); border-radius: 4px; color: var(--t1); font-family: var(--font-code); font-size: 0.74rem; outline: none; }
+.mk input:focus { border-color: var(--t2); }
+.mk input::placeholder { color: var(--t3); }
+.mk-secret { position: relative; }
+.mk-secret input { padding-right: 52px; }
+.mk-secret button { position: absolute; right: 4px; top: 4px; height: 26px; padding: 0 8px; background: var(--s0); border: none; color: var(--t3); font-size: 0.68rem; }
+.mk-secret button:hover { color: var(--t1); }
+.mk-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.mk-actions button, .mk-add { height: 34px; padding: 0 14px; background: none; border: 1px solid var(--line-strong); border-radius: 4px; }
+.mk-actions button:hover:not(:disabled), .mk-add:hover { border-color: var(--t2); }
+.mk-actions .mk-save { background: #F5F5F5; color: #0A0A0A; border-color: #F5F5F5; font-weight: 600; }
+.mk-actions .mk-save:disabled { background: var(--s4); color: var(--t3); border-color: var(--s4); }
+.mk-add { border-style: dashed; color: var(--t2); }
+.mk-error { margin: 0; color: #FF7A7E; font-size: 0.72rem; line-height: 1.5; overflow-wrap: anywhere; }
+.mk-quiet { margin: 0; color: var(--t3); font-size: 0.68rem; line-height: 1.5; }
+
+@media (prefers-reduced-motion: reduce) {
+  .mp, .mp-dots i { animation: none; }
+  .mario-agent.is-travelling { transition: none; }
+}
+
+/* The pixel face draws “fi” as an A. Last, because every `font:` above turns joining back on. */
+.mp * { font-variant-ligatures: none !important; }

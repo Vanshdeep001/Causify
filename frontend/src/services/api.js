@@ -3,7 +3,7 @@
  * ------------------------------------------------------- */
 
 import axios from 'axios';
-import { getApiBase, getSessionToken } from './backendHost';
+import { getApiBase, getOwnApiBase, getSessionToken } from './backendHost';
 
 // Create an Axios instance with defaults
 const api = axios.create({
@@ -19,6 +19,10 @@ const api = axios.create({
 // here keeps every call site untouched while letting the origin change when
 // someone joins a session hosted elsewhere.
 api.interceptors.request.use((config) => {
+  if (/^\/(ai|auto-fix)\b/.test(config.url)) {
+    config.baseURL = getOwnApiBase();
+    return config; // our own machine: no session token to present
+  }
   config.baseURL = getApiBase();
 
   /* Proof of session membership, for the endpoints that run commands on the
@@ -88,7 +92,9 @@ export const getAdmissionStatus = async (id, requestId) => {
 };
 
 export const cancelKnock = async (id, requestId) => {
-  const response = await api.post('/session/knock/cancel', { id, requestId });
+  // Addressed here rather than by the interceptor, which runs a moment later:
+  // by then the app has already turned back to its own backend.
+  const response = await axios.post(`${getApiBase()}/session/knock/cancel`, { id, requestId }, { timeout: 30000 });
   return response.data;
 };
 
@@ -152,7 +158,22 @@ export const executeCode = async (sessionId, code, language = 'javascript') => {
   return response.data;
 };
 
-/* ---- AI Diagnosis Configuration APIs ---- */
+/* ---- AI APIs ---- */
+
+/* One step of Mario's loop. Failures come back as { error } rather than a
+ * thrown status, so the provider's own explanation reaches the user. */
+export const aiChat = async ({ system, messages, tools, maxTokens, signal }) => {
+  const response = await api.post('/ai/chat', { system, messages, tools, maxTokens }, { timeout: 170000, signal });
+  return response.data;
+};
+
+export const getAiKeys = async () => (await api.get('/ai/keys')).data.keys;
+export const activateAiKey = async (id) => (await api.post(`/ai/keys/${id}/activate`)).data;
+export const removeAiKey = async (id) => (await api.delete(`/ai/keys/${id}`)).data;
+export const getAiModels = async () => (await api.get('/ai/models')).data.models;
+export const setAiModel = async (model) => (
+  await api.post('/ai/model', { model }, { timeout: TIMEOUT.AI })
+).data;
 
 // Whether a provider is configured, and which one
 export const getAiStatus = async () => {

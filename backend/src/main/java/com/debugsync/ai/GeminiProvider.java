@@ -22,6 +22,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 
 public class GeminiProvider implements LlmProvider {
 
@@ -106,30 +108,85 @@ public class GeminiProvider implements LlmProvider {
         body.set("contents", contents);
         body.set("generationConfig", generationConfig);
 
+        return extractReply(send(apiKey, modelId, body, 90)).text();
+    }
+
+    @Override
+    public ChatReply chat(String apiKey, String model, String system, List<ChatMessage> turns, int maxTokens)
+            throws Exception {
+        String modelId = (model == null || model.isBlank()) ? defaultModel() : model;
+
+        ObjectNode body = mapper.createObjectNode();
+        body.putObject("systemInstruction").putArray("parts").addObject().put("text", system);
+        ArrayNode contents = body.putArray("contents");
+        for (ChatMessage turn : turns) {
+            ObjectNode content = contents.addObject();
+            content.put("role", "assistant".equals(turn.role()) ? "model" : "user");
+            content.putArray("parts").addObject().put("text", turn.content());
+        }
+        // Reasoning is billed against the same limit here, so leave room for it.
+        body.putObject("generationConfig").put("maxOutputTokens", maxTokens + 4096).put("temperature", 0.2);
+
+        return extractReply(send(apiKey, modelId, body, 150));
+    }
+
+    @Override
+    public List<String> chatModels(String apiKey) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(BASE.substring(0, BASE.length() - 1) + "?pageSize=200"))
+                    .header("x-goog-api-key", apiKey)
+                    .timeout(Duration.ofSeconds(20))
+                    .build();
+            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) return List.of();
+
+            List<String> ids = new ArrayList<>();
+            for (JsonNode m : mapper.readTree(response.body()).path("models")) {
+                String id = m.path("name").asText("").replaceFirst("^models/", "");
+                boolean chats = m.path("supportedGenerationMethods").toString().contains("generateContent");
+                if (chats && !id.matches(".*(tts|image|embed|live|audio|robotics).*")) ids.add(id);
+            }
+            return ids;
+        } catch (Exception e) {
+            return List.of(); // the picker falls back to typing a name
+        }
+    }
+
+    @Override
+    public String suggestModel(String apiKey) {
+        List<String> models = chatModels(apiKey);
+        return models.stream().filter(m -> m.matches("gemini-[\\d.]+-flash")).max(String::compareTo)
+                .or(() -> models.stream().filter(m -> m.contains("flash")).findFirst())
+                .orElse(null);
+    }
+
+    private String send(String apiKey, String modelId, ObjectNode body, int timeoutSeconds) throws Exception {
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(BASE + modelId + ":generateContent"))
                 .header("Content-Type", "application/json")
                 // Header rather than ?key= — a key in a URL leaks into logs.
                 .header("x-goog-api-key", apiKey)
                 .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
-                .timeout(Duration.ofSeconds(90))
+                .timeout(Duration.ofSeconds(timeoutSeconds))
                 .build();
 
         HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() != 200) {
-            throw new LlmException(describeFailure(response.statusCode(), response.body(), modelId));
+            String reason = describeFailure(response.statusCode(), response.body(), modelId);
+            throw response.statusCode() == 404 ? LlmException.modelGone(reason) : new LlmException(reason);
         }
-        return extractText(response.body());
+        return response.body();
     }
 
-    private String extractText(String json) throws Exception {
+    private ChatReply extractReply(String json) throws Exception {
         JsonNode root = mapper.readTree(json);
 
         JsonNode candidates = root.path("candidates");
         if (!candidates.isArray() || candidates.isEmpty()) {
             String blocked = root.path("promptFeedback").path("blockReason").asText("");
             if (!blocked.isEmpty()) throw new LlmException("Gemini blocked the prompt (" + blocked + ").");
-            return null;
+            return new ChatReply(null, 0, 0, false);
         }
 
         JsonNode candidate = candidates.get(0);
@@ -146,9 +203,12 @@ public class GeminiProvider implements LlmProvider {
                 throw new LlmException("Gemini used its entire token budget on reasoning and returned no answer. "
                         + "Try a smaller prompt or a non-reasoning model.");
             }
-            return null;
+            return new ChatReply(null, 0, 0, false);
         }
-        return sb.toString();
+        JsonNode usage = root.path("usageMetadata");
+        return new ChatReply(sb.toString(), usage.path("promptTokenCount").asInt(),
+                usage.path("candidatesTokenCount").asInt() + usage.path("thoughtsTokenCount").asInt(),
+                "MAX_TOKENS".equals(candidate.path("finishReason").asText()));
     }
 
     private String describeFailure(int status, String body, String modelId) {
@@ -164,6 +224,8 @@ public class GeminiProvider implements LlmProvider {
             return "Quota exhausted for '" + modelId + "'. Some models are capped at zero on free-tier keys "
                     + "(gemini-2.5-pro often is) — try gemini-2.5-flash.";
         }
-        return "Gemini returned status " + status + ".";
+        String said = "";
+        try { said = mapper.readTree(detail).at("/error/message").asText(""); } catch (Exception ignored) { /* not JSON */ }
+        return "Gemini could not answer (status " + status + ")" + (said.isBlank() ? "." : ": " + said);
     }
 }

@@ -44,6 +44,7 @@ package com.debugsync.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,7 +55,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.attribute.PosixFilePermission;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 @Component
 public class AiConfigStore {
@@ -66,18 +70,13 @@ public class AiConfigStore {
     @Value("${CAUSIFY_DATA_DIR:./data}")
     private String dataDir;
 
-    /** What was last activated. Every field may be blank except the key. */
-    public static class Saved {
-        public final String key;
-        public final String provider;
-        public final String model;
-        public final String baseUrl;
+    /** One saved key and what it was set up with. */
+    public record Saved(String id, String key, String provider, String model, String baseUrl) {}
 
-        Saved(String key, String provider, String model, String baseUrl) {
-            this.key = key;
-            this.provider = provider;
-            this.model = model;
-            this.baseUrl = baseUrl;
+    /** Every saved key, and which one is in use ("" when none is). */
+    public record Config(String activeId, List<Saved> keys) {
+        public Saved active() {
+            return keys.stream().filter(k -> k.id().equals(activeId)).findFirst().orElse(null);
         }
     }
 
@@ -85,64 +84,73 @@ public class AiConfigStore {
         return Paths.get(dataDir, "ai-config.json");
     }
 
-    /** @return the stored configuration, or null when there is none to read */
-    public Saved load() {
+    /** Never null and never throws: an unreadable file is the same as no keys. */
+    public Config load() {
         Path path = file();
-        if (!Files.exists(path)) return null;
+        if (!Files.exists(path)) return new Config("", List.of());
 
         try {
             JsonNode root = MAPPER.readTree(Files.readString(path));
-            String key = root.path("key").asText("");
-            // A file with no key in it configures nothing, and treating it as a
-            // configuration would leave the service "set up" with no credential.
-            if (key.isBlank()) return null;
+            List<Saved> keys = new ArrayList<>();
+            for (JsonNode k : root.path("keys")) {
+                Saved saved = read(k, k.path("id").asText(""));
+                if (!saved.key().isBlank()) keys.add(saved);
+            }
+            if (root.has("keys")) return new Config(root.path("active").asText(""), keys);
 
-            return new Saved(
-                    key,
-                    root.path("provider").asText(""),
-                    root.path("model").asText(""),
-                    root.path("baseUrl").asText(""));
+            // Written by a version that kept a single key.
+            Saved only = read(root, newId());
+            return only.key().isBlank() ? new Config("", List.of()) : new Config(only.id(), List.of(only));
         } catch (Exception e) {
             log.warn("[AiConfig] Could not read {}: {}", path, e.getMessage());
-            return null;
+            return new Config("", List.of());
         }
     }
 
-    /** Remember this configuration for the next launch. Never throws. */
-    public void save(String key, String provider, String model, String baseUrl) {
-        if (key == null || key.isBlank()) {
-            clear();
-            return;
-        }
+    public static String newId() {
+        return UUID.randomUUID().toString().substring(0, 8);
+    }
 
+    private static Saved read(JsonNode n, String id) {
+        return new Saved(id, n.path("key").asText(""), n.path("provider").asText(""),
+                n.path("model").asText(""), n.path("baseUrl").asText(""));
+    }
+
+    private static void write(ObjectNode n, Saved s) {
+        n.put("key", s.key());
+        n.put("provider", s.provider());
+        n.put("model", s.model() == null ? "" : s.model());
+        n.put("baseUrl", s.baseUrl() == null ? "" : s.baseUrl());
+    }
+
+    /** Remember these for the next launch. Never throws. */
+    public void save(Config config) {
         Path path = file();
         try {
+            if (config.keys().isEmpty()) {
+                Files.deleteIfExists(path);
+                return;
+            }
             Files.createDirectories(path.getParent());
 
             ObjectNode root = MAPPER.createObjectNode();
-            root.put("key", key);
-            root.put("provider", provider == null ? "" : provider);
-            root.put("model", model == null ? "" : model);
-            root.put("baseUrl", baseUrl == null ? "" : baseUrl);
+            // The active key is repeated at the top level, where older versions look.
+            if (config.active() != null) write(root, config.active());
+            root.put("active", config.activeId());
+            ArrayNode keys = root.putArray("keys");
+            for (Saved s : config.keys()) {
+                ObjectNode n = keys.addObject();
+                n.put("id", s.id());
+                write(n, s);
+            }
 
             Files.writeString(path, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root));
             restrictToOwner(path);
-            log.info("[AiConfig] Saved provider settings to {}", path);
         } catch (Exception e) {
             /* Best effort by design. Failing to remember the key must never fail
                the activation the user just completed successfully — they end up
-               with a working session that asks again next launch, which is the
-               old behaviour rather than a new fault. */
+               with a working session that asks again next launch. */
             log.warn("[AiConfig] Could not save provider settings: {}", e.getMessage());
-        }
-    }
-
-    /** Forget it. Called when the user removes their key. */
-    public void clear() {
-        try {
-            Files.deleteIfExists(file());
-        } catch (Exception e) {
-            log.warn("[AiConfig] Could not delete stored provider settings: {}", e.getMessage());
         }
     }
 
