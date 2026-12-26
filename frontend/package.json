@@ -1,6 +1,6 @@
 {
   "name": "causify",
-  "version": "1.0.3",
+  "version": "1.0.6",
   "description": "Causify — Real-time collaborative debugging platform",
   "main": "electron/main.js",
   "scripts": {
@@ -11,9 +11,12 @@
     "electron:dev:nobackend": "node scripts/electron-dev.js --no-backend",
     "electron:build": "node scripts/fetch-cloudflared.js && node scripts/fetch-jre.js && npx vite build && npx electron-builder",
     "electron:preview": "npx vite build && npx electron .",
+    "release": "node scripts/release.js",
+    "release:dry": "node scripts/release.js --dry-run",
     "fetch-jre": "node scripts/fetch-jre.js",
     "fetch-cloudflared": "node scripts/fetch-cloudflared.js",
-    "fetch-cloudflared:all": "node scripts/fetch-cloudflared.js --all"
+    "fetch-cloudflared:all": "node scripts/fetch-cloudflared.js --all",
+    "rendezvous:deploy": "node scripts/deploy-rendezvous.js"
   },
   "keywords": [],
   "author": "",
@@ -63,16 +66,6 @@
       "node_modules/electron-updater/**/*",
       "node_modules/builder-util-runtime/**/*",
       "!node_modules/.cache"
-    ],
-    "extraResources": [
-      {
-        "from": "resources/backend",
-        "to": "backend"
-      },
-      {
-        "from": "resources/jre",
-        "to": "jre"
-      }
     ],
     "win": {
       "target": "nsis",
@@ -149,7 +142,8 @@
     "publish": {
       "provider": "github",
       "owner": "Vanshdeep001",
-      "repo": "Causify"
+      "repo": "Causify",
+      "releaseType": "release"
     }
   }
 }

@@ -9,7 +9,7 @@ import React, { useRef, useCallback, useEffect, useState } from 'react';
 import Editor from '@monaco-editor/react';
 import useEditorStore from '../../store/useEditorStore';
 import { sendCursorPosition, sendFollowState, sendFilePresence } from '../../services/socket';
-import { getFileText, createBinding, maybeSeed, schedulePersist, isCollabActive, isApplyingRemote, encodeCursor, decodeCursor } from '../../services/collabDoc';
+import { getFileText, createBinding, ensureSeeded, schedulePersist, isCollabActive, isApplyingRemote, encodeCursor, decodeCursor } from '../../services/collabDoc';
 
 /* How soon after a keypress, click or paste an edit must land to count as the
  * user's own. Generous enough to cover a slow frame, far shorter than the gap
@@ -35,6 +35,7 @@ const MonacoEditor = () => {
   // CRDT (Yjs) binding — one active binding for the currently open file
   const bindingRef = useRef(null);
   const [editorReady, setEditorReady] = useState(false);
+  const [seedTick, setSeedTick] = useState(0); // bumped when a shared file becomes ready to bind
   const collabReady = useEditorStore((s) => s.collabReady);
 
   // Hover card state & Line inspector
@@ -753,9 +754,10 @@ const MonacoEditor = () => {
     const ytext = getFileText(activePath);
     if (!ytext) return;
 
-    // Seed FIRST — while files[activePath] still holds the imported/persisted
-    // content — so binding never blanks it and the later setCode can't clobber it.
-    maybeSeed(activePath);
+    // Seed FIRST, and bind only once the shared text is there. Until then the
+    // editor keeps showing the copy already in the store.
+    const seeding = ensureSeeded(activePath, () => setSeedTick((n) => n + 1));
+    if (!seeding.ready) return () => seeding.cancel();
 
     bindingRef.current = createBinding(ytext, model, monaco, {
       path: activePath,
@@ -775,9 +777,7 @@ const MonacoEditor = () => {
     });
 
     // Mirror the freshly-bound Y.Text into the store so the controlled
-    // <Editor value> matches the model and never fights the binding. maybeSeed
-    // (above) already captured files[activePath], so if this is momentarily
-    // empty for a joiner, the deferred seed / incoming sync will refill it.
+    // <Editor value> matches the model and never fights the binding.
     /* Mirroring the just-bound document into the store. Nobody typed this, so
        it must not be recorded as anyone's work. */
     useEditorStore.getState().setCode(ytext.toString(), { attribute: false });
@@ -788,7 +788,7 @@ const MonacoEditor = () => {
         bindingRef.current = null;
       }
     };
-  }, [editorReady, collabReady, sessionId, activePath, isReplaying]);
+  }, [editorReady, collabReady, sessionId, activePath, isReplaying, seedTick]);
 
   const handleCodeChange = useCallback((value) => {
     if (isReplaying) return;

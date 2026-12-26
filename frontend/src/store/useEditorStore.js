@@ -660,6 +660,7 @@ const useEditorStore = create(persist((set, get) => ({
   whiteboardCursors: {},            // Remote users' whiteboard cursors: { [userId]: { x, y, username, color, timestamp } }
   whiteboardPan: { x: 0, y: 0 },    // Canvas pan coordinate offset
   whiteboardZoom: 1,                 // Canvas zoom scale
+  boardSyncedFor: null,              // Session whose board is loaded; it then outranks a folder's saved copy
 
   // ---- Voice Room State ----
   voiceRoomUsers: [],               // [{ id, username, color }] users currently in voice room
@@ -980,21 +981,27 @@ const useEditorStore = create(persist((set, get) => ({
    * would rip the file out from under someone mid-edit. Only opens a file if
    * nothing is open yet, which is the case for a collaborator who has been
    * waiting for the owner to share something.
+   *
+   * `replace` is for the owner moving to a different project: files that are
+   * not in it go, since editing one would write it into the owner's new folder.
+   *
+   * With a folder open here, only files it does not have are added. The rest
+   * are read from that folder, as they always are.
    */
-  mergeRemoteFiles: (fileArray) => {
-    const incoming = fileArray || [];
+  mergeRemoteFiles: (fileArray, { replace = false } = {}) => {
+    const { workspaceRoot, files: held } = get();
+    const incoming = (fileArray || []).filter((f) => f?.path && !(workspaceRoot && !replace && f.path in held));
     if (incoming.length === 0) return;
 
     set((s) => {
-      const files = { ...s.files };
-      const savedContents = { ...s.savedContents };
+      const files = replace ? {} : { ...s.files };
+      const savedContents = replace ? {} : { ...s.savedContents };
       incoming.forEach((f) => {
-        if (!f || !f.path) return;
         files[f.path] = f.content ?? '';
         savedContents[f.path] = f.content ?? '';
       });
 
-      const activePath = s.activePath || incoming[0].path || '';
+      const activePath = s.activePath && s.activePath in files ? s.activePath : incoming[0].path;
       const code = activePath ? (files[activePath] ?? '') : '';
       const language = activePath ? get().detectLanguage(activePath) : s.language;
 
@@ -1132,11 +1139,48 @@ const useEditorStore = create(persist((set, get) => ({
       snapshots: [],
       currentSnapshotIndex: -1,
       isReplaying: false,
-      whiteboardElements: [],
+      whiteboardElements: get().sessionId && get().boardSyncedFor === get().sessionId
+        ? get().whiteboardElements : [],
     });
 
     // Bring back this folder's own history and whiteboard.
     get().loadLocalWorkspaceState(root);
+  },
+
+  /**
+   * Put the contents of a folder that has just been read in full into the tree.
+   *
+   * Not marked as loaded, so opening a file still checks the disk for a newer
+   * version. What this buys is having the text at the moment of opening, which
+   * is when the shared document needs it.
+   */
+  fillWorkspaceContents: (root, contents) => {
+    if (get().workspaceRoot !== root) return;
+    set((s) => {
+      const files = { ...s.files };
+      const savedContents = { ...s.savedContents };
+      Object.entries(contents).forEach(([path, content]) => {
+        if (files[path] != null || s.loadedPaths[path]) return;
+        files[path] = content;
+        savedContents[path] = content;
+      });
+      return { files, savedContents };
+    });
+  },
+
+  /**
+   * Stop working out of a folder without leaving the session. The folder is
+   * left exactly as it is; the board is the session's, so it stays up.
+   */
+  detachWorkspace: () => {
+    const { whiteboardElements, activeView } = get();
+    // Text from the next project may already be queued for this folder.
+    Object.keys(localPersistTimers).forEach((path) => {
+      clearTimeout(localPersistTimers[path]);
+      delete localPersistTimers[path];
+    });
+    get().closeLocalWorkspace();
+    if (get().sessionId) set({ whiteboardElements, activeView });
   },
 
   /** Return to session/DB mode, leaving the files on disk untouched. */
@@ -1242,7 +1286,11 @@ const useEditorStore = create(persist((set, get) => ({
       if (!state) return;
       set({
         snapshots: Array.isArray(state.snapshots) ? state.snapshots : [],
-        whiteboardElements: Array.isArray(state.whiteboardElements) ? state.whiteboardElements : [],
+        // In a session the shared board wins: this copy may predate what
+        // teammates drew since, and loading it late would overwrite theirs.
+        ...(get().sessionId && get().boardSyncedFor === get().sessionId ? {} : {
+          whiteboardElements: Array.isArray(state.whiteboardElements) ? state.whiteboardElements : [],
+        }),
       });
     } catch (err) {
       console.warn('[Causify] Could not load this folder\'s history:', err.message);
@@ -1300,13 +1348,22 @@ const useEditorStore = create(persist((set, get) => ({
    * its own timer and only the settled content is written. Timers live outside
    * the store state — they are transient machinery, not something to persist or
    * re-render on.
+   *
+   * The folder is fixed when the change arrives. Another one may be open by the
+   * time the timer fires, and the write would land there instead, over any file
+   * that happens to share the name.
    */
   scheduleLocalPersist: (path, content) => {
     if (!path) return;
+    const root = get().workspaceRoot;
+    const target = get().absolutePathFor(path);
     clearTimeout(localPersistTimers[path]);
     localPersistTimers[path] = setTimeout(() => {
       delete localPersistTimers[path];
-      get().writeLocalFile(path, content).catch((err) =>
+      const write = get().workspaceRoot === root
+        ? get().writeLocalFile(path, content)
+        : window.electronAPI.workspace.write(target, content);
+      write.catch((err) =>
         console.error('[Causify] Could not write a collaborator\'s change to disk:', err.message)
       );
     }, 1200);
@@ -3441,6 +3498,7 @@ const useEditorStore = create(persist((set, get) => ({
       fileSavedPaths: {},
       activeView: 'code',
       // whiteboardElements is set above — a local folder keeps its own board.
+      boardSyncedFor: null,
       whiteboardCursors: {},
       // Terminal — close it so the welcome screen comes back clean
       isTerminalOpen: false,

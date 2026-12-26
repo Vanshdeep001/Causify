@@ -18,6 +18,8 @@ import ImpactWarningBanner from '../components/Editor/ImpactWarningBanner';
 import ConnectionBanner from '../components/Session/ConnectionBanner';
 import AdmissionRequests from '../components/Session/AdmissionRequests';
 import Whiteboard from '../components/Editor/Whiteboard';
+import BoardWatcher from '../components/Editor/board/BoardWatcher';
+import { BoardAlert, BoardFileChip } from '../components/Editor/board/BoardHeader';
 import MarioCompanion from '../components/Mario/MarioCompanion';
 import { PixelSprite } from '../components/common/pixelArt';
 import { AGENT_PAL, AGENT_IDLE } from '../components/Mario/sprites';
@@ -903,9 +905,11 @@ const EditorPage = () => {
                   onMouseLeave={e => { if (activeView !== 'whiteboard') e.currentTarget.style.color = 'var(--t3)'; }}
                 >
                   WHITEBOARD
+                  <BoardAlert />
                 </button>
               </div>
             )}
+            {hasWorkspace && activeView === 'code' && <BoardFileChip />}
 
             {sessionId && isReplaying && (
               <button
@@ -1120,6 +1124,7 @@ const EditorPage = () => {
           above the editor, the terminal and the sidebar alike — and clear of
           any ancestor that could trap a fixed child in its own box. */}
       <MarioCompanion />
+      <BoardWatcher />
     </div>
   );
 };

@@ -136,7 +136,8 @@ export const getSession = async (sessionId) => {
 
 // Fetch all files for a session (used for reconnecting after refresh)
 export const getSessionFiles = async (sessionId) => {
-  const response = await api.get(`/session/${sessionId}/files`);
+  // A whole project, possibly over a tunnel: the 30s default would cut it off.
+  const response = await api.get(`/session/${sessionId}/files`, { timeout: TIMEOUT.HEAVY });
   return response.data;
 };
 

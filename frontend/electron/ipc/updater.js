@@ -9,6 +9,10 @@
 const { ipcMain, app } = require('electron');
 
 let autoUpdater = null;
+let readyVersion = null; // downloaded and waiting to install
+
+// People leave the app open for days; checking only at launch would miss them.
+const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
 
 /**
  * Lazy-load electron-updater.
@@ -22,7 +26,7 @@ function getAutoUpdater() {
     const { autoUpdater: updater } = require('electron-updater');
     autoUpdater = updater;
 
-    // Don't auto-download — let user control it
+    // Downloaded in the background, installed on quit or when the user asks
     autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
 
@@ -47,6 +51,7 @@ function registerUpdaterHandlers() {
     });
 
     updater.on('update-downloaded', (info) => {
+      readyVersion = info.version;
       sendToRenderer('update:downloaded', info);
     });
 
@@ -57,13 +62,16 @@ function registerUpdaterHandlers() {
 
     // Check for updates on startup (after a brief delay)
     if (app.isPackaged) {
-      setTimeout(() => {
+      const check = () => {
+        if (readyVersion) return;
         try {
           updater.checkForUpdates().catch(() => {
             // Silently ignore — update server unreachable
           });
         } catch { /* ignore */ }
-      }, 5000);
+      };
+      setTimeout(check, 5000);
+      setInterval(check, CHECK_EVERY_MS);
     }
   }
 
@@ -83,6 +91,8 @@ function registerUpdaterHandlers() {
     if (!updater) return;
     updater.quitAndInstall(false, true);
   });
+
+  ipcMain.handle('update:ready', () => readyVersion);
 
   /* ── App Info ── */
 

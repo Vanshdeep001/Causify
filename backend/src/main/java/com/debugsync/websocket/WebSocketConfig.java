@@ -17,6 +17,7 @@ import org.springframework.messaging.simp.config.MessageBrokerRegistry;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.web.socket.config.annotation.*;
+import org.springframework.web.socket.server.standard.ServletServerContainerFactoryBean;
 
 @Configuration
 @EnableWebSocketMessageBroker  // Enables STOMP messaging over WebSocket
@@ -59,6 +60,34 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
         scheduler.setThreadNamePrefix("ws-heartbeat-");
         scheduler.initialize();
         return scheduler;
+    }
+
+    /* Largest single message, 128 KB.
+     *
+     * The container's own default is 8 KB, and going over it does not reject the
+     * message — it closes the connection. One long pen stroke on the whiteboard
+     * was enough to drop its author out of the session. Both limits have to
+     * agree: the container reads the frame, then the broker checks its size.
+     *
+     * The container reserves this buffer for every connection, so it is sized
+     * for the largest thing the client sends rather than set "high enough". */
+    private static final int MAX_MESSAGE_BYTES = 128 * 1024;
+
+    @Bean
+    public ServletServerContainerFactoryBean webSocketContainer() {
+        ServletServerContainerFactoryBean container = new ServletServerContainerFactoryBean();
+        container.setMaxTextMessageBufferSize(MAX_MESSAGE_BYTES);
+        return container;
+    }
+
+    @Override
+    public void configureWebSocketTransport(WebSocketTransportRegistration registration) {
+        registration.setMessageSizeLimit(MAX_MESSAGE_BYTES);
+        /* What may queue for one slow receiver before it is disconnected. A
+         * large file arrives as a burst of parts, and the 512 KB default is
+         * less than one 1 MB source file. A ceiling, not a reservation. */
+        registration.setSendBufferSizeLimit(16 * 1024 * 1024);
+        registration.setSendTimeLimit(60 * 1000);
     }
 
     /*

@@ -378,6 +378,7 @@ export const buildDependencyMap = (files) => {
         source: path,
         target: resolved,
         type: imp.type,
+        specifier: imp.specifier,
       });
     }
   }

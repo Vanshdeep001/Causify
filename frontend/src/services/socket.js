@@ -257,14 +257,15 @@ export const connectWebSocket = (sessionId, userInfo, callbacks = {}) => {
   stompClient.activate();
 };
 
-// Send whiteboard updates to other users
+// Send whiteboard updates to other users. Returns whether it went out, so the
+// caller can hold on to it while the connection is down.
 export const sendWhiteboardUpdate = (sessionId, update) => {
-  if (stompClient && stompClient.connected) {
-    stompClient.publish({
-      destination: `/app/session/${sessionId}/whiteboard`,
-      body: JSON.stringify(update),
-    });
-  }
+  if (!stompClient || !stompClient.connected) return false;
+  stompClient.publish({
+    destination: `/app/session/${sessionId}/whiteboard`,
+    body: JSON.stringify(update),
+  });
+  return true;
 };
 
 // Send code changes to other users
@@ -299,11 +300,13 @@ export const sendFileDelete = (sessionId, userId, path) => {
 
 // Tell peers the project's file list changed as a whole (e.g. a folder upload),
 // so they re-read it rather than waiting for per-file edits that never come.
-export const sendProjectSync = (sessionId, userId) => {
+export const isSocketConnected = () => Boolean(stompClient?.connected);
+
+export const sendProjectSync = (sessionId, userId, extra = {}) => {
   if (stompClient && stompClient.connected) {
     stompClient.publish({
       destination: `/app/session/${sessionId}/project-sync`,
-      body: JSON.stringify({ userId }),
+      body: JSON.stringify({ userId, ...extra }),
     });
   }
 };

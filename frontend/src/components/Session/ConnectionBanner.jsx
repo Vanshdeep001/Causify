@@ -22,7 +22,7 @@
 
 import React, { useState } from 'react';
 import useEditorStore from '../../store/useEditorStore';
-import { buildJoinCode, getOrigin } from '../../services/backendHost';
+import { beginSharing } from '../../services/sharing';
 
 const ConnectionBanner = () => {
   const connectionState = useEditorStore((s) => s.connectionState);
@@ -43,9 +43,13 @@ const ConnectionBanner = () => {
     setTakeover(null);
     const result = await reformSessionAsHost();
     if (result.ok) {
-      const store = useEditorStore.getState();
-      store.setJoinCode(buildJoinCode(result.sessionId, getOrigin()));
-      store.setJoinCodeStale(true);   // forces the share panel back on screen
+      /* The session now lives on this machine, and the others are somewhere
+       * else — so it needs a tunnel exactly as much as a freshly created one
+       * does. This used to build a code straight from the current origin, which
+       * at this point is loopback: a bare id nobody outside could act on, handed
+       * to the user as the thing that would bring everyone back. */
+      beginSharing(result.sessionId);
+      useEditorStore.getState().setJoinCodeStale(true); // forces the share panel back on screen
     }
     setTakeover(result);
     setBusy(false);
