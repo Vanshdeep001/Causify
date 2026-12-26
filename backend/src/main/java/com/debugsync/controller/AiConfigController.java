@@ -12,12 +12,17 @@
 package com.debugsync.controller;
 
 import com.debugsync.ai.CustomOpenAiProvider;
+import com.debugsync.ai.ChatMessage;
+import com.debugsync.ai.ChatReply;
 import com.debugsync.ai.LlmProvider;
 import com.debugsync.ai.ProviderRegistry;
 import com.debugsync.service.AiAnalysisService;
+import com.debugsync.service.AiConfigStore;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.net.http.HttpTimeoutException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -57,6 +62,79 @@ public class AiConfigController {
         m.put("keyHint", p.keyHint());
         m.put("needsBaseUrl", needsBaseUrl);
         return m;
+    }
+
+    /** Saved keys, identified by their last four characters. The keys themselves never leave the backend. */
+    @GetMapping("/keys")
+    public ResponseEntity<Map<String, Object>> keys() {
+        List<Map<String, Object>> list = new ArrayList<>();
+        AiConfigStore.Config config = aiAnalysisService.savedKeys();
+        for (AiConfigStore.Saved k : config.keys()) {
+            Map<String, Object> m = new HashMap<>();
+            LlmProvider p = null;
+            try { p = registry.resolve(k.provider(), k.key(), k.baseUrl()); } catch (Exception ignored) { /* shown by id */ }
+            m.put("id", k.id());
+            m.put("provider", k.provider());
+            m.put("providerName", p != null ? p.displayName() : k.provider());
+            m.put("model", k.model() == null || k.model().isBlank() ? (p != null ? p.defaultModel() : "") : k.model());
+            m.put("ending", k.key().length() > 12 ? k.key().substring(k.key().length() - 4) : "");
+            m.put("active", k.id().equals(config.activeId()));
+            list.add(m);
+        }
+        return ResponseEntity.ok(Map.of("keys", list));
+    }
+
+    @PostMapping("/keys/{id}/activate")
+    public ResponseEntity<Map<String, Object>> activate(@PathVariable String id) {
+        if (!aiAnalysisService.activateKey(id)) return ResponseEntity.notFound().build();
+        return status();
+    }
+
+    @DeleteMapping("/keys/{id}")
+    public ResponseEntity<Map<String, Object>> remove(@PathVariable String id) {
+        aiAnalysisService.removeKey(id);
+        return status();
+    }
+
+    @GetMapping("/models")
+    public ResponseEntity<Map<String, Object>> models() {
+        return ResponseEntity.ok(Map.of("models", aiAnalysisService.availableModels()));
+    }
+
+    @PostMapping("/model")
+    public ResponseEntity<Map<String, Object>> changeModel(@RequestBody Map<String, String> body) {
+        String error = aiAnalysisService.changeModel(body.getOrDefault("model", "").trim());
+        return ResponseEntity.ok(error == null
+                ? Map.of("success", true, "model", aiAnalysisService.activeModel())
+                : Map.of("success", false, "error", error));
+    }
+
+    public record ChatRequest(String system, List<ChatMessage> messages, JsonNode tools, Integer maxTokens) {}
+
+    /**
+     * One step of the agent's loop. Stateless: the client holds the conversation
+     * and runs the tools, because the project is on the client.
+     */
+    @PostMapping("/chat")
+    public ResponseEntity<Map<String, Object>> chat(@RequestBody ChatRequest request) {
+        if (!aiAnalysisService.isConfigured()) {
+            return ResponseEntity.ok(Map.of("error", "Add an API key to talk to Mario.", "needsKey", true));
+        }
+        try {
+            ChatReply reply = aiAnalysisService.chat(request.system(), request.messages(),
+                    request.maxTokens() == null ? 4096 : Math.max(512, Math.min(4096, request.maxTokens())), request.tools());
+            return ResponseEntity.ok(Map.of(
+                    "text", reply.text() == null ? "" : reply.text(),
+                    "inputTokens", reply.inputTokens(),
+                    "outputTokens", reply.outputTokens(),
+                    "truncated", reply.truncated()));
+        } catch (HttpTimeoutException e) {
+            return ResponseEntity.ok(Map.of("error", "The AI provider took too long to answer."));
+        } catch (Exception e) {
+            String reason = e.getMessage();
+            return ResponseEntity.ok(Map.of("error",
+                    reason == null || reason.isBlank() ? "Could not reach the AI provider." : reason));
+        }
     }
 
     @GetMapping("/status")

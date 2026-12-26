@@ -15,7 +15,7 @@ import useEditorStore from './store/useEditorStore';
 import { connectWebSocket, disconnectWebSocket } from './services/socket';
 import { buildCollabCallbacks, reconnectOnConnected } from './services/collabCallbacks';
 import { saveFile, getSession, touchSession, leaveSession } from './services/api';
-import { setOrigin, resetOrigin, buildJoinCode, clearSessionToken, getSessionToken, isRemoteHost } from './services/backendHost';
+import { resetOrigin, buildJoinCode, clearSessionToken, getSessionToken, isRemoteHost } from './services/backendHost';
 import { publishSession } from './services/rendezvous';
 import MigrateWorkspaceModal from './components/Editor/MigrateWorkspaceModal';
 import causifyLogo from './assets/causify-mark.png';
@@ -135,7 +135,10 @@ const App = () => {
          * retention sweep off a session someone is still using, and it is
          * deliberately not coupled to loading files: those are two different
          * questions and only one of them has an answer that depends on mode. */
-        const { sessionId: storedId, currentUser: storedUser } = useEditorStore.getState();
+        const { sessionId: storedId, currentUser: storedUser, userRole: storedRole } = useEditorStore.getState();
+        // An owner's session lives on this machine; an address left over from
+        // an earlier tunnel would only send them looking for it elsewhere.
+        if (storedRole === 'owner') resetOrigin();
         let sessionAlive = false;
         let sessionGone = false;
 
@@ -156,6 +159,11 @@ const App = () => {
              * would log the user out of a session that never ended. */
             if (err.response?.status === 404) {
               sessionGone = true;
+            } else if (err.response?.status === 401) {
+              /* The host answered, and only wants proof that this window belongs
+               * here. The session is not over, so its files are not stranded:
+               * the reconnect below asks the guest to rejoin. */
+              sessionAlive = true;
             } else {
               console.warn('[Causify] Could not reach the session host — keeping the stored session:', err.message);
             }
@@ -241,8 +249,8 @@ const App = () => {
    * stays perfectly healthy while the link everyone was given goes dead.
    *
    * Nothing can be done about the old link — the only channel to the people
-   * holding it was that link. What is possible is to notice immediately, point
-   * this app at the new address, and put the new invite in front of the host
+   * holding it was that link. What is possible is to notice immediately and
+   * put the new invite in front of the host
    * so re-sharing is a copy and a paste.
    */
   useEffect(() => {
@@ -252,7 +260,9 @@ const App = () => {
       if (!url) return;
       const store = useEditorStore.getState();
 
-      setOrigin(url);
+      /* This app keeps talking to its own backend directly. Following the new
+         address would send the host out through the tunnel and back, arriving
+         as a stranger's request. */
       if (store.sessionId) {
         store.setJoinCode(buildJoinCode(store.sessionId, url));
         store.setJoinCodeStale(true);
@@ -320,6 +330,21 @@ const App = () => {
     if (!sessionId || !currentUser) return;
 
     reconnectedRef.current = true;
+
+    /* The session id survives a reopen (localStorage) but the membership token
+     * does not (sessionStorage, deliberately — it is a credential and windows
+     * are where credentials end). The host never needs one: its requests are
+     * local. A guest does, for the socket as much as for anything else, so
+     * without it there is nothing to reconnect to. Say so, and offer the join
+     * flow they already know. */
+    if (useEditorStore.getState().userRole === 'collaborator'
+        && isRemoteHost()
+        && !getSessionToken()) {
+      console.warn('[Causify] No session token — the owner has to let this window back in.');
+      useEditorStore.getState().setReauthNeeded(true);
+      return;
+    }
+
     console.log('[Causify] Reconnecting to session:', sessionId);
 
     // Reconnect WebSocket. Same handler set the create/join path uses — see
@@ -328,32 +353,6 @@ const App = () => {
       sessionId,
       onConnected: reconnectOnConnected(sessionId),
     }));
-
-    /* ── Half a session ──
-     *
-     * The session id survives a reopen (localStorage) but the membership token
-     * does not (sessionStorage, deliberately — it is a credential and windows
-     * are where credentials end). For the host that costs nothing: the guard
-     * only demands a token from requests arriving off-machine, and theirs are
-     * local.
-     *
-     * A collaborator reconnecting through the tunnel is the broken case. The
-     * socket comes up, presence works, editing works — and then Run, the dev
-     * server, git and the agent all fail, because those are exactly the
-     * endpoints that ask for proof of membership. Nothing on screen explains
-     * why, which makes it read as the feature being broken.
-     *
-     * Detected here and said out loud instead. The way back is the join flow
-     * they already know, replayed for the session they are already in; the
-     * token is only reissued by the server, and only to someone who can still
-     * produce the password.
-     */
-    if (useEditorStore.getState().userRole === 'collaborator'
-        && isRemoteHost()
-        && !getSessionToken()) {
-      console.warn('[Causify] Reconnected without a session token — full access needs the password again.');
-      useEditorStore.getState().setReauthNeeded(true);
-    }
   }, [bootstrapDone, sessionId, currentUser]);
 
   // Keyboard Shortcuts

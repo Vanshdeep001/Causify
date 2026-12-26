@@ -7,9 +7,12 @@ import com.debugsync.model.Session;
 import com.debugsync.repository.SessionRepository;
 import com.debugsync.service.AdmissionService;
 import com.debugsync.service.CollaborationService;
+import com.debugsync.config.RemoteAccessGuardFilter;
 import com.debugsync.config.SessionTokenStore;
 import com.debugsync.service.FileService;
 import com.debugsync.service.SessionCleanupService;
+import com.debugsync.util.PasswordHasher;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.web.bind.annotation.*;
@@ -52,13 +55,15 @@ public class SessionController {
      * database grow without bound.
      */
     @PostMapping("/leave")
-    public ResponseEntity<Map<String, Object>> leaveSession(@RequestBody Map<String, String> body) {
+    public ResponseEntity<Map<String, Object>> leaveSession(@RequestBody Map<String, String> body,
+                                                            HttpServletRequest request) {
         String sessionId = body.get("sessionId");
         String userId = body.get("userId");
 
         if (sessionId == null || sessionId.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("message", "sessionId is required"));
         }
+        if (!RemoteAccessGuardFilter.mayUse(request, sessionId)) return ResponseEntity.status(401).build();
 
         List<Map<String, String>> remaining = userId == null
             ? collaborationService.getUsers(sessionId)
@@ -97,7 +102,7 @@ public class SessionController {
 
         Session session = new Session();
         session.setName(name);
-        session.setPassword(password);
+        session.setPassword(PasswordHasher.hash(password));
         session.setCurrentCode("");
         // Recorded so ownership survives everybody leaving — see Session.ownerUserId.
         session.setOwnerUserId(userId);
@@ -112,7 +117,7 @@ public class SessionController {
         /* Proof of membership for calls that arrive through the tunnel. The
          * host's own requests are local and never checked, but the owner may be
          * reaching their session from another machine. */
-        response.put("token", tokenStore.issue(session.getId()));
+        response.put("token", tokenStore.issue(session.getId(), userId));
         // Full user object the client uses for presence + change attribution
         response.put("user", Map.of("id", userId, "username", username, "color", "#FF2E93"));
 
@@ -138,7 +143,7 @@ public class SessionController {
             return ResponseEntity.status(404).body(Map.of("message", "Session not found"));
         }
         Session session = sessionOpt.get();
-        if (session.getPassword() != null && !session.getPassword().equals(password)) {
+        if (!passwordOk(session, password)) {
             return ResponseEntity.status(401).body(Map.of("message", "Invalid password"));
         }
 
@@ -182,6 +187,16 @@ public class SessionController {
         return ResponseEntity.ok(Map.of("cancelled", true));
     }
 
+    private boolean passwordOk(Session session, String password) {
+        if (!PasswordHasher.matches(password, session.getPassword())) return false;
+        // A row from before hashing: replace it now that we know it is right.
+        if (PasswordHasher.needsUpgrade(session.getPassword())) {
+            session.setPassword(PasswordHasher.hash(password));
+            sessionRepository.save(session);
+        }
+        return true;
+    }
+
     private void broadcastPending(String sessionId) {
         Map<String, Object> payload = new HashMap<>();
         payload.put("pending", admissionService.pendingFor(sessionId));
@@ -201,7 +216,7 @@ public class SessionController {
         }
 
         Session session = sessionOpt.get();
-        if (session.getPassword() != null && !session.getPassword().equals(password)) {
+        if (!passwordOk(session, password)) {
             return ResponseEntity.status(401).body(Map.of("message", "Invalid password"));
         }
 
@@ -247,7 +262,7 @@ public class SessionController {
         response.put("ownerName", session.getOwnerName());
         // Only reached once the password check above has passed, so this is the
         // point where "knows the password" becomes "may call the API".
-        response.put("token", tokenStore.issue(session.getId()));
+        response.put("token", tokenStore.issue(session.getId(), userId));
         response.put("files", files);
         // Full user object the client uses for presence + change attribution
         response.put("user", Map.of("id", userId, "username", username, "color", "#4DD6FF"));
@@ -267,7 +282,7 @@ public class SessionController {
 
     // Flat endpoint for single file save
     @PostMapping("/save-file")
-    public ResponseEntity<?> saveFile(@RequestBody Map<String, String> fileData) {
+    public ResponseEntity<?> saveFile(@RequestBody Map<String, String> fileData, HttpServletRequest request) {
         String sessionId = fileData.get("sessionId");
         String path = fileData.get("path");
         String content = fileData.get("content");
@@ -275,6 +290,7 @@ public class SessionController {
         if (sessionId == null || sessionId.isEmpty()) {
             return ResponseEntity.badRequest().body("sessionId is required");
         }
+        if (!RemoteAccessGuardFilter.mayUse(request, sessionId)) return ResponseEntity.status(401).build();
 
         return ResponseEntity.ok(fileService.saveFile(sessionId, path, content));
     }

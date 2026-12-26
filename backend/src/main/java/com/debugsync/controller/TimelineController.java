@@ -34,8 +34,12 @@ public class TimelineController {
     }
 
     @PostMapping("/snapshot")
-    public ResponseEntity<CodeSnapshot> createSnapshot(@RequestBody Map<String, String> body) {
+    public ResponseEntity<CodeSnapshot> createSnapshot(@RequestBody Map<String, String> body,
+                                                      jakarta.servlet.http.HttpServletRequest request) {
         String sessionId = body.get("sessionId");
+        if (!com.debugsync.config.RemoteAccessGuardFilter.mayUse(request, sessionId)) {
+            return ResponseEntity.status(401).build();
+        }
         String code = body.get("code");
         String userId = body.getOrDefault("userId", "system");
         return ResponseEntity.ok(timelineService.createSnapshot(sessionId, code, userId, "", false));

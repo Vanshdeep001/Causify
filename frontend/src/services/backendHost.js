@@ -52,6 +52,14 @@ let origin = read();
  */
 export const getOrigin = () => (isElectronProd ? origin : '');
 
+/**
+ * This machine's own backend, even while joined to someone else's session.
+ *
+ * AI requests go here: they use this person's key and read this person's
+ * files, and neither is any business of the computer hosting the session.
+ */
+export const getOwnApiBase = () => (isElectronProd ? `${DEFAULT_ORIGIN}/api` : '/api');
+
 /** Base URL for REST calls. */
 export const getApiBase = () => `${getOrigin()}/api`;
 

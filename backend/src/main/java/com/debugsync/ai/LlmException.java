@@ -15,6 +15,19 @@ public class LlmException extends RuntimeException {
         super(message);
     }
 
+    private boolean modelGone;
+
+    /** The provider no longer serves the model that was asked for; another one would work. */
+    public static LlmException modelGone(String message) {
+        LlmException e = new LlmException(message);
+        e.modelGone = true;
+        return e;
+    }
+
+    public boolean isModelGone() {
+        return modelGone;
+    }
+
     public LlmException(String message, Throwable cause) {
         super(message, cause);
     }

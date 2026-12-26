@@ -23,6 +23,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 
 public class BedrockProvider implements LlmProvider {
 
@@ -58,20 +59,28 @@ public class BedrockProvider implements LlmProvider {
     public String complete(String apiKey, String model, String prompt, int maxTokens, double temperature)
             throws Exception {
 
+        return converse(apiKey, model, null, List.of(new ChatMessage("user", prompt)), maxTokens, temperature, 90)
+                .text();
+    }
+
+    @Override
+    public ChatReply chat(String apiKey, String model, String system, List<ChatMessage> turns, int maxTokens)
+            throws Exception {
+        return converse(apiKey, model, system, turns, maxTokens, 0.2, 150);
+    }
+
+    private ChatReply converse(String apiKey, String model, String system, List<ChatMessage> turns,
+                               int maxTokens, double temperature, int timeoutSeconds) throws Exception {
         String[] parts = splitModel(model);
         String region = parts[0];
         String modelId = parts[1];
 
-        ObjectNode textBlock = mapper.createObjectNode();
-        textBlock.put("text", prompt);
-        ArrayNode content = mapper.createArrayNode();
-        content.add(textBlock);
-
-        ObjectNode message = mapper.createObjectNode();
-        message.put("role", "user");
-        message.set("content", content);
         ArrayNode messages = mapper.createArrayNode();
-        messages.add(message);
+        for (ChatMessage turn : turns) {
+            ObjectNode message = messages.addObject();
+            message.put("role", turn.role());
+            message.putArray("content").addObject().put("text", turn.content());
+        }
 
         ObjectNode inferenceConfig = mapper.createObjectNode();
         inferenceConfig.put("maxTokens", maxTokens);
@@ -79,6 +88,7 @@ public class BedrockProvider implements LlmProvider {
 
         ObjectNode body = mapper.createObjectNode();
         body.set("messages", messages);
+        if (system != null) body.putArray("system").addObject().put("text", system);
         body.set("inferenceConfig", inferenceConfig);
 
         HttpRequest request = HttpRequest.newBuilder()
@@ -87,7 +97,7 @@ public class BedrockProvider implements LlmProvider {
                 .header("Accept", "application/json")
                 .header("Authorization", "Bearer " + apiKey)
                 .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
-                .timeout(Duration.ofSeconds(90))
+                .timeout(Duration.ofSeconds(timeoutSeconds))
                 .build();
 
         HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
@@ -95,8 +105,8 @@ public class BedrockProvider implements LlmProvider {
             throw new LlmException(describeFailure(response.statusCode(), response.body(), region, modelId));
         }
 
-        JsonNode blocks = mapper.readTree(response.body()).path("output").path("message").path("content");
-        if (!blocks.isArray() || blocks.isEmpty()) return null;
+        JsonNode root = mapper.readTree(response.body());
+        JsonNode blocks = root.path("output").path("message").path("content");
 
         // Reasoning models return their thinking as separate blocks; only the
         // text ones are the answer.
@@ -105,7 +115,10 @@ public class BedrockProvider implements LlmProvider {
             JsonNode text = block.get("text");
             if (text != null && !text.isNull()) sb.append(text.asText());
         }
-        return sb.length() == 0 ? null : sb.toString();
+        JsonNode usage = root.path("usage");
+        return new ChatReply(sb.length() == 0 ? null : sb.toString(),
+                usage.path("inputTokens").asInt(), usage.path("outputTokens").asInt(),
+                "max_tokens".equals(root.path("stopReason").asText()));
     }
 
     private String describeFailure(int status, String body, String region, String modelId) {

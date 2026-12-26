@@ -39,6 +39,16 @@ const Arrow = ({ el, byId, draft }) => {
       <line x1={x1} y1={y1} x2={x2} y2={y2} className="hit" />
       <line x1={x1} y1={y1} x2={x2 - ux * 9} y2={y2 - uy * 9} className="shaft" />
       <path d="M 0 0 L -12 -5.5 L -9.5 0 L -12 5.5 Z" transform={`translate(${x2} ${y2}) rotate(${angle})`} className="head" />
+      {el.label && !forbid && (
+        // Always on the arrow's left, so labels of a pair going both ways stay apart.
+        <text
+          className="wb-arrow-label" x={mx + uy * 9} y={my - ux * 9}
+          textAnchor={uy > 0.4 ? 'start' : uy < -0.4 ? 'end' : 'middle'}
+          dominantBaseline={Math.abs(uy) > 0.9 ? 'central' : ux > 0 ? 'auto' : 'hanging'}
+        >
+          {el.label}
+        </text>
+      )}
       {forbid && (
         <g transform={`translate(${mx} ${my})`} className="sign">
           <circle r="11" />

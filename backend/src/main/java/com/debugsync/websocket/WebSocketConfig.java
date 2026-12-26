@@ -13,6 +13,7 @@ package com.debugsync.websocket;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.messaging.simp.config.ChannelRegistration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
@@ -22,6 +23,22 @@ import org.springframework.web.socket.server.standard.ServletServerContainerFact
 @Configuration
 @EnableWebSocketMessageBroker  // Enables STOMP messaging over WebSocket
 public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
+
+    private final SessionSocketGuard guard;
+
+    public WebSocketConfig(SessionSocketGuard guard) {
+        this.guard = guard;
+    }
+
+    @Override
+    public void configureClientInboundChannel(ChannelRegistration registration) {
+        registration.interceptors(guard);
+    }
+
+    @Override
+    public void configureClientOutboundChannel(ChannelRegistration registration) {
+        registration.interceptors(guard.outbound());
+    }
 
     /*
      * Configure the message broker:
@@ -98,6 +115,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     public void registerStompEndpoints(StompEndpointRegistry registry) {
         registry.addEndpoint("/ws")
             .setAllowedOriginPatterns("*")  // Allow all origins (dev mode)
+            .addInterceptors(guard)          // Notes whether this came from another computer
             .withSockJS();                   // Enable SockJS fallback
     }
 }

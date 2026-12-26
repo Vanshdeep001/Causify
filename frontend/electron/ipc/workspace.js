@@ -248,12 +248,16 @@ function registerWorkspaceHandlers() {
    * The folder is deliberately NOT adopted as the workspace — saving one loose
    * file should not replace whatever the user has open.
    */
-  ipcMain.handle('workspace:save-as', async (_event, suggestedName, content) => {
+  ipcMain.handle('workspace:save-as', async (_event, suggestedName, content, options) => {
+    // A picture arrives as bytes and is written once, so it needs no writable root.
+    const bytes = content instanceof Uint8Array ? Buffer.from(content) : null;
+    const extension = /^[a-z0-9]{1,5}$/.test(options?.extension || '') ? options.extension : null;
     const win = BrowserWindow.getFocusedWindow();
     const picked = await dialog.showSaveDialog(win, {
       title: 'Save File',
       defaultPath: suggestedName || 'untitled.txt',
       buttonLabel: 'Save',
+      ...(extension && { filters: [{ name: `${extension.toUpperCase()} file`, extensions: [extension] }] }),
       properties: ['createDirectory', 'showOverwriteConfirmation'],
     });
 
@@ -266,6 +270,10 @@ function registerWorkspaceHandlers() {
     // create them before registering the root — registerRoot resolves the real
     // path, which requires the directory to be there.
     await fsp.mkdir(parent, { recursive: true });
+    if (bytes) {
+      await fsp.writeFile(target, bytes);
+      return { filePath: target, fileName: path.basename(target), directory: parent };
+    }
     registerRoot(parent);
 
     await fsp.writeFile(resolveInsideRoot(target), content == null ? '' : String(content), 'utf-8');
@@ -422,10 +430,20 @@ function registerWorkspaceHandlers() {
    * this now removes the user's real files, and a misclick should be
    * recoverable through the mechanism they already know. If the shell refuses
    * (some network paths), we fall back to a permanent delete.
+   *
+   * `confirmed` skips the question for a list of changes the user has already
+   * reviewed and applied in the app. Those only ever go to the recycle bin: with
+   * no question asked here, there is no permanent delete either.
    */
-  ipcMain.handle('workspace:delete', async (_event, targetPath) => {
+  ipcMain.handle('workspace:delete', async (_event, targetPath, options) => {
     const safe = resolveInsideRoot(targetPath);
     if (!fs.existsSync(safe)) return { deleted: false, reason: 'missing' };
+
+    if (options?.confirmed === true) {
+      if (openRoots.has(safe)) throw new Error('The project folder itself cannot be deleted');
+      await shell.trashItem(safe);
+      return { deleted: true };
+    }
 
     const isDir = fs.statSync(safe).isDirectory();
     const win = BrowserWindow.getFocusedWindow();

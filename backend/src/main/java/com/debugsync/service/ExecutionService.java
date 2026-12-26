@@ -321,7 +321,7 @@ public class ExecutionService {
 
     private ExecutionResponse runProcess(String[] command, ExecutionRequest request, long startTime, Path tempFile)
             throws Exception {
-        ProcessBuilder pb = new ProcessBuilder(command);
+        ProcessBuilder pb = quietly(command);
         pb.redirectErrorStream(false);
         Process process = pb.start();
 
@@ -604,8 +604,18 @@ public class ExecutionService {
         }
     }
 
+    /**
+     * Anything on stderr is read as a failure, and Node also writes advice there
+     * about programs that ran perfectly well. Errors are not affected by this.
+     */
+    private static ProcessBuilder quietly(String[] command) {
+        ProcessBuilder pb = new ProcessBuilder(command);
+        pb.environment().put("NODE_NO_WARNINGS", "1");
+        return pb;
+    }
+
     private DryRunResult runRaw(String[] command) throws Exception {
-        Process process = new ProcessBuilder(command).start();
+        Process process = quietly(command).start();
         String stdout = readStream(process.getInputStream());
         String stderr = readStream(process.getErrorStream());
 

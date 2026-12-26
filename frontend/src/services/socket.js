@@ -13,7 +13,7 @@
 import { Client } from '@stomp/stompjs';
 import SockJS from 'sockjs-client/dist/sockjs';
 import { initCollab, destroyCollab, handleYjsMessage } from './collabDoc';
-import { getWsUrl } from './backendHost';
+import { getWsUrl, getSessionToken } from './backendHost';
 
 let stompClient = null;
 let subscriptions = {};
@@ -42,6 +42,13 @@ export const connectWebSocket = (sessionId, userInfo, callbacks = {}) => {
   // so a session joined on another machine keeps pointing at that machine.
   stompClient = new Client({
     webSocketFactory: () => new SockJS(getWsUrl()),
+
+    // Read on every attempt, not once: rejoining replaces the token, and the
+    // host refuses a guest's connection without the current one.
+    beforeConnect: (client) => {
+      const token = getSessionToken();
+      client.connectHeaders = token ? { 'X-Causify-Session': token } : {};
+    },
 
     onConnect: () => {
       console.log('[WS] Connected to Causify server');
@@ -250,7 +257,14 @@ export const connectWebSocket = (sessionId, userInfo, callbacks = {}) => {
     heartbeatOutgoing: 10000,
 
     onStompError: (frame) => {
-      console.error('[WS] STOMP error:', frame.headers['message']);
+      const reason = frame.headers['message'] || '';
+      console.error('[WS] STOMP error:', reason);
+      /* The host does not recognise this client — it restarted, or removed
+       * them. Retrying cannot fix that, only being let in again can. */
+      if (reason.includes('NOT_A_MEMBER')) {
+        stompClient?.deactivate();
+        if (callbacks.onNotAMember) callbacks.onNotAMember();
+      }
     },
   });
 

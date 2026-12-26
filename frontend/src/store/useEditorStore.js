@@ -836,7 +836,7 @@ const useEditorStore = create(persist((set, get) => ({
    * A counter rather than a flag: the user may dismiss the form and come back
    * to the banner, and a boolean that is already true produces no change for
    * the panel to react to. Incrementing always does. */
-  openRejoinPanel: () => set((s) => ({ rejoinRequested: s.rejoinRequested + 1 })),
+  openRejoinPanel: () => set((s) => ({ rejoinRequested: s.rejoinRequested + 1, isFileExplorerOpen: true })),
   rejoinRequested: 0,
 
   resetConnectionState: () => {
@@ -2851,7 +2851,8 @@ const useEditorStore = create(persist((set, get) => ({
    *            failing file from the server log itself and verifies by booting
    *            the server rather than by running one file.
    *
-   * @param {{instruction?: string}} [options] free-form request typed by the user
+   * @param {{instruction?: string, file?: string}} [options] free-form request typed by
+   *        the user, and the open file it is about when that is already decided
    */
   requestAutoFix: async (options = {}) => {
     const {
@@ -2919,7 +2920,8 @@ const useEditorStore = create(persist((set, get) => ({
         userInstruction: instruction || null,
         projectPath: useProject ? workspaceRoot : null,
         serverType: useProject ? serverType : null,
-        errorLog: useProject ? serverLog : null,
+        // A server log would send the agent to whichever file it names.
+        errorLog: useProject && !options.file ? serverLog : null,
         errorType: rootCause?.errorType,
         errorMessage: rootCause?.errorMessage,
         errorLine: rootCause?.errorLine,

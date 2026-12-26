@@ -23,11 +23,10 @@
  * never twice in a row with the same line, and never while he is working.
  * ------------------------------------------------------- */
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
 import useEditorStore from '../../store/useEditorStore';
 import AutoFixPanel from '../Output/AutoFixPanel';
-import AiKeySetupCard from '../Output/AiKeySetupCard';
-import { getAiStatus } from '../../services/api';
+import useMarioStore from '../../store/useMarioStore';
 import { PixelSprite } from '../common/pixelArt';
 import {
   AGENT_PAL, AGENT_IDLE, AGENT_BLINK, AGENT_WALK, AGENT_JUMP,
@@ -45,6 +44,16 @@ const MARGIN = 12;
 
 /* How long a hop lasts, and how long a line stays up. */
 const HOP_MS = 420;
+
+/* The leap from beside Run into the chat, and the walk in or out of it later.
+   The CSS transition on .is-travelling must match the walk. */
+const LEAP_MS = 420;
+const TRAVEL_MS = 470;
+
+/* Beside Run he is drawn at 1.5px a cell rather than 4. */
+const HEADER_SCALE = 1.5 / SPRITE_PX;
+/* On the chat's stage he is drawn at 3px a cell, by .on-stage in mario.css. */
+const STAGE_SCALE = 3 / SPRITE_PX;
 const SAY_MS = 3600;
 
 /* ── Idle life ──
@@ -136,12 +145,10 @@ const clamp = (p, terminal) => ({
 const MarioCompanion = () => {
   const marioOpen = useEditorStore((s) => s.marioOpen);
   const marioPos = useEditorStore((s) => s.marioPos);
-  const setMarioOpen = useEditorStore((s) => s.setMarioOpen);
   const setMarioPos = useEditorStore((s) => s.setMarioPos);
 
   const autoFix = useEditorStore((s) => s.autoFix);
   const autoFixState = useEditorStore((s) => s.autoFixState);
-  const requestAutoFix = useEditorStore((s) => s.requestAutoFix);
   const clearAutoFix = useEditorStore((s) => s.clearAutoFix);
   const undoAutoFix = useEditorStore((s) => s.undoAutoFix);
   const activePath = useEditorStore((s) => s.activePath);
@@ -170,32 +177,59 @@ const MarioCompanion = () => {
   const [blinking, setBlinking] = useState(false);
   const [bubble, setBubble] = useState(null);   // { text, id }
 
-  /* ── Whose brain he is borrowing ──
-   *
-   * The provider belongs here rather than in a toolbar. Mario IS the agent, so
-   * "which model is answering" is a fact about him, and the moment anyone wants
-   * to change it — a key expired, the credit ran out, a different model for a
-   * different job — is a moment they are already talking to him.
-   *
-   * Re-asked whenever the panel closes, so removing or replacing a key updates
-   * the tag instead of leaving it advertising the provider that just left. */
-  const [aiStatus, setAiStatus] = useState(null);
-  const [keyPanel, setKeyPanel] = useState(false);
+  /* ── The chat ──
+   * Summoning him opens the chat at once, and he leaps from his place beside
+   * Run onto its stage. Layout effects, so he is never drawn anywhere else
+   * first: standing alone on the page for a moment looked like a glitch. */
+  const panelOpen = useMarioStore((s) => s.panelOpen);
+  const stage = useMarioStore((s) => s.stage);
+  const status = useMarioStore((s) => s.status);
+  const aiStatus = useMarioStore((s) => s.ai);
+  const { openPanel, closePanel, ask, refreshAi } = useMarioStore.getState();
+  const onStage = panelOpen && Boolean(stage);
+  const [travelling, setTravelling] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    getAiStatus()
-      .then((res) => { if (!cancelled) setAiStatus(res); })
-      .catch(() => { /* backend unreachable — the tag just stays quiet */ });
-    return () => { cancelled = true; };
-  }, [keyPanel]);
+  const [leaping, setLeaping] = useState(false);
+  const arriving = useRef(false);
+  const root = useRef(null);
 
-  const grab = useRef({ x: 0, y: 0 });
+  useLayoutEffect(() => {
+    arriving.current = marioOpen;
+    if (!marioOpen) { closePanel(); return; }
+    refreshAi();
+    openPanel();
+  }, [marioOpen, openPanel, closePanel, refreshAi]);
+
+  useLayoutEffect(() => {
+    if (!marioOpen || (arriving.current && !onStage)) return undefined;
+
+    if (!arriving.current) {
+      setTravelling(true);
+      const t = setTimeout(() => setTravelling(false), TRAVEL_MS);
+      return () => { clearTimeout(t); setTravelling(false); };
+    }
+
+    arriving.current = false;
+    const run = document.querySelector('.run-button')?.getBoundingClientRect();
+    if (!run || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return undefined;
+    const x = run.left - 8 - CHAR_W * HEADER_SCALE - stage.x;
+    const y = run.top + run.height / 2 - (CHAR_H * HEADER_SCALE) / 2 - stage.y;
+    const leap = root.current.animate([
+      { transform: `translate(${x}px, ${y}px) scale(${HEADER_SCALE / STAGE_SCALE})`, easing: 'ease-out' },
+      { transform: `translate(${x * 0.5}px, ${y - 14}px) scale(0.75)`, easing: 'ease-in', offset: 0.45 },
+      { transform: 'none' },
+    ], { duration: LEAP_MS });
+    setLeaping(true);
+    leap.onfinish = () => setLeaping(false);
+    return () => { leap.cancel(); setLeaping(false); };
+  }, [onStage]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const grab = useRef({ x: 0, y: 0, moved: false });
   const inputRef = useRef(null);
   const lastLine = useRef('');
   const bubbleTimer = useRef(null);
 
-  const busy = autoFixState === 'working';
+  const busy = autoFixState === 'working' || Boolean(status) || travelling;
   /* An applied change is not a result to review any more — the panel closes and
      the bubble takes over. `autoFix` itself is kept, because the undo offer in
      that bubble needs the previous contents it is holding. */
@@ -203,9 +237,7 @@ const MarioCompanion = () => {
 
   /* Open when there is a reason to be. Hover starts it; everything else here is
      a reason not to take it away again while the user is mid-thought. */
-  /* `keyPanel` counts: the settings are anchored to the bar, so letting the bar
-     retract on mouse-out would leave a card floating with nothing holding it. */
-  const open = !dragging && (hovered || focused || busy || hasResult || keyPanel || text.length > 0);
+  const open = !onStage && !dragging && (hovered || focused || busy || hasResult || text.length > 0);
 
   /* The bar precedes nothing in flow — it is anchored to him — but it still has
      to grow into the screen rather than off it. */
@@ -296,7 +328,7 @@ const MarioCompanion = () => {
      Suppressed whenever he is busy, being talked to, or holding a result — the
      only moment a stray line is welcome is when nothing else is happening. */
   useEffect(() => {
-    if (busy || hasResult || open) return undefined;
+    if (busy || hasResult || open || onStage) return undefined;
 
     const delay = CHATTER_MIN_MS + Math.random() * (CHATTER_MAX_MS - CHATTER_MIN_MS);
     const t = setTimeout(() => {
@@ -308,7 +340,7 @@ const MarioCompanion = () => {
     }, delay);
 
     return () => clearTimeout(t);
-  }, [busy, hasResult, open, bubble, say, hop]);
+  }, [busy, hasResult, open, onStage, bubble, say, hop]);
 
   /* ── He reacts to the verdict ──
      Keyed on the proposal's identity rather than on `autoFixState`, which also
@@ -354,23 +386,30 @@ const MarioCompanion = () => {
   /* ── Dragging ── */
   const onPointerDown = useCallback((e) => {
     if (e.button !== 0) return;
-    grab.current = { x: e.clientX - pos.x, y: e.clientY - pos.y };
+    if (onStage) { hop(); return; }
+    grab.current = { x: e.clientX - pos.x, y: e.clientY - pos.y, moved: false };
     setDragging(true);
     e.currentTarget.setPointerCapture?.(e.pointerId);
-  }, [pos]);
+  }, [pos, onStage, hop]);
 
   const onPointerMove = useCallback((e) => {
     if (!dragging) return;
+    const dx = e.clientX - grab.current.x - pos.x;
+    const dy = e.clientY - grab.current.y - pos.y;
+    // A click is never perfectly still; only a real move counts as a drag.
+    if (!grab.current.moved && Math.hypot(dx, dy) < 5) return;
+    grab.current.moved = true;
     setPos(clamp(
       { x: e.clientX - grab.current.x, y: e.clientY - grab.current.y },
       terminal,
     ));
-  }, [dragging, isTerminalOpen, terminalHeight, terminalLayoutMode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [dragging, pos, isTerminalOpen, terminalHeight, terminalLayoutMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onPointerUp = useCallback((e) => {
     if (!dragging) return;
     setDragging(false);
     e.currentTarget.releasePointerCapture?.(e.pointerId);
+    if (!grab.current.moved) { openPanel(); return; }
     /* Persist once, at the end — not on every pointermove.
      *
      * `pos` directly, not `setPos((p) => { setMarioPos(p); return p; })`. That
@@ -382,7 +421,7 @@ const MarioCompanion = () => {
      * honestly: the last pointermove has already committed by the time a
      * pointerup can fire, so the closure is current. */
     setMarioPos(pos);
-  }, [dragging, pos, setMarioPos]);
+  }, [dragging, pos, setMarioPos, openPanel]);
 
   if (!marioOpen) return null;
 
@@ -390,7 +429,8 @@ const MarioCompanion = () => {
     const t = text.trim();
     if (!t || busy) return;
     say('Here we go!');
-    requestAutoFix({ instruction: t });
+    openPanel();
+    ask(t);
     setText('');
   };
 
@@ -400,12 +440,13 @@ const MarioCompanion = () => {
      Dragging shows the airborne pose — picked up off the ground, legs out —
      which costs nothing and is the kind of detail that sells a character. */
   let frame = AGENT_IDLE;
-  if (dragging || hopping) frame = AGENT_JUMP;
+  if (dragging || hopping || leaping) frame = AGENT_JUMP;
   else if (busy) frame = walkFrame === 1 ? AGENT_WALK : AGENT_IDLE;
   else if (blinking) frame = AGENT_BLINK;
 
   return (
     <div
+      ref={root}
       className={[
         'mario-agent',
         open ? 'is-open' : '',
@@ -414,43 +455,30 @@ const MarioCompanion = () => {
         dragging ? 'is-dragging' : '',
         hopping ? 'is-hopping' : '',
         hasResult ? 'has-result' : '',
+        onStage ? 'on-stage' : '',
+        travelling ? 'is-travelling' : '',
       ].join(' ').trim()}
-      style={{ left: pos.x, top: pos.y }}
+      style={{ left: onStage ? stage.x : pos.x, top: onStage ? stage.y : pos.y }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
       {/* ── The proposal ──
           Above him: a diff needs width and height a command line does not, and
           growing upward keeps him on the spot the user parked him. */}
-      {/* One panel, two things it can hold: a proposal, or the provider
-          settings. They never need to be on screen together and a second
-          floating card anchored to the same character would be one card too
-          many — so the settings open in the frame the diff already uses, and
-          closing them drops straight back to whatever was underneath. */}
-      {(hasResult || keyPanel) && (
+      {hasResult && !panelOpen && (
         <div className="mario-result">
           <div className="mario-result-head">
-            <span>{keyPanel ? 'AI provider' : (autoFix?.targetPath || scope)}</span>
-            <button
-              onClick={() => (keyPanel ? setKeyPanel(false) : clearAutoFix())}
-              title="Dismiss"
-            >
-              ✕
-            </button>
+            <span>{autoFix?.targetPath || scope}</span>
+            <button onClick={clearAutoFix} title="Dismiss">✕</button>
           </div>
-          <div className={`mario-result-body ${keyPanel ? 'is-settings' : ''}`}>
-            {/* No forceVisible: the card works out for itself whether to show
-                "here is your provider, replace or remove it" or the form to
-                paste a key into, which is exactly the split this needs. */}
-            {keyPanel ? <AiKeySetupCard context="autofix" variant="compact" /> : <AutoFixPanel />}
-          </div>
+          <div className="mario-result-body"><AutoFixPanel /></div>
         </div>
       )}
 
       {/* ── Speech ──
           Keyed by id so a new line re-triggers the pop animation instead of
           silently swapping the text inside a bubble that is already open. */}
-      {bubble && !hasResult && !keyPanel && (
+      {bubble && (onStage || !hasResult) && (
         <div className={`mario-bubble${bubble.undo ? ' has-undo' : ''}`} key={bubble.id}>
           <span>{bubble.text}</span>
           {/* The way back, in the same breath as the confirmation. Undo used to
@@ -476,7 +504,7 @@ const MarioCompanion = () => {
         <div className="mario-bar-inner">
           {busy ? (
             <span className="mario-status">
-              <span className="mario-status-text">working on {scope}</span>
+              <span className="mario-status-text">{status || `working on ${scope}`}</span>
               <span className="mario-status-dots"><i /><i /><i /></span>
             </span>
           ) : (
@@ -487,7 +515,7 @@ const MarioCompanion = () => {
                   way of the field, which is what the bar is for. */}
               <button
                 className={`mario-provider ${aiStatus?.configured ? 'is-live' : ''}`}
-                onClick={() => setKeyPanel(true)}
+                onClick={() => openPanel('keys')}
                 title={aiStatus?.configured
                   ? `${aiStatus.providerName || 'AI'}${aiStatus.model ? ` · ${aiStatus.model}` : ''} — click to change or remove the key`
                   : 'No AI key yet — click to add one'}
@@ -509,7 +537,7 @@ const MarioCompanion = () => {
                   if (e.key === 'Enter') { e.preventDefault(); send(); }
                   if (e.key === 'Escape') { setText(''); e.currentTarget.blur(); }
                 }}
-                placeholder={`fix, change or write — ${scope}`}
+                placeholder="ask me anything about this project"
                 spellCheck={false}
               />
               <button
@@ -532,8 +560,7 @@ const MarioCompanion = () => {
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
-        onDoubleClick={() => { clearAutoFix(); setMarioOpen(false); }}
-        title="Drag to move · double-click to send him back"
+        title={onStage ? undefined : 'Click to chat · drag to move'}
       >
         <span className="mario-shadow" />
         <span className="mario-sprite">

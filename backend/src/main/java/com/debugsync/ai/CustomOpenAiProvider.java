@@ -11,6 +11,10 @@
  */
 package com.debugsync.ai;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
+import java.util.List;
+
 public class CustomOpenAiProvider extends OpenAiCompatibleProvider {
 
     public static final String ID = "custom";
@@ -50,12 +54,23 @@ public class CustomOpenAiProvider extends OpenAiCompatibleProvider {
     @Override
     public String complete(String apiKey, String model, String prompt, int maxTokens, double temperature)
             throws Exception {
+        requireSettings(model);
+        return super.complete(apiKey, model, prompt, maxTokens, temperature);
+    }
+
+    @Override
+    public ChatReply chat(String apiKey, String model, String system, List<ChatMessage> turns, int maxTokens,
+                          JsonNode tools) throws Exception {
+        requireSettings(model);
+        return super.chat(apiKey, model, system, turns, maxTokens, tools);
+    }
+
+    private void requireSettings(String model) {
         if (baseUrl.isBlank()) {
             throw new LlmException("This provider needs a base URL, e.g. https://api.together.xyz/v1");
         }
         if (model == null || model.isBlank()) {
             throw new LlmException("This provider needs a model name — there is no sensible default for a custom endpoint.");
         }
-        return super.complete(apiKey, model, prompt, maxTokens, temperature);
     }
 }

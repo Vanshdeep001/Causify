@@ -11,6 +11,10 @@
  */
 package com.debugsync.ai;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
+import java.util.List;
+
 public interface LlmProvider {
 
     /** Stable identifier used in config and on the wire. */
@@ -65,6 +69,30 @@ public interface LlmProvider {
     default String complete(String apiKey, String model, String prompt, int maxTokens,
                             double temperature, boolean preferSpeed) throws Exception {
         return complete(apiKey, model, prompt, maxTokens, temperature);
+    }
+
+    /** Continue a conversation. The agent uses this; single questions use complete(). */
+    ChatReply chat(String apiKey, String model, String system, List<ChatMessage> messages, int maxTokens)
+            throws Exception;
+
+    /**
+     * The same, offering tools in the provider's own format.
+     *
+     * Some models only ask for tools that way whatever the prompt says, and
+     * their provider rejects the reply when none were declared. Requests come
+     * back inside the text as {@code <tool>{"name":…}</tool>}, so callers read
+     * one format for every provider.
+     *
+     * @param tools JSON array of {name, description, parameters}, or null
+     */
+    default ChatReply chat(String apiKey, String model, String system, List<ChatMessage> messages, int maxTokens,
+                           JsonNode tools) throws Exception {
+        return chat(apiKey, model, system, messages, maxTokens);
+    }
+
+    /** Models this key can chat with, or empty when the provider cannot say. */
+    default List<String> chatModels(String apiKey) {
+        return List.of();
     }
 
     /**

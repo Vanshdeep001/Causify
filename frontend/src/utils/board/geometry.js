@@ -31,9 +31,9 @@ export function getBounds(el, byId) {
   }
   if (el.type === 'text') {
     const lines = (el.text || 'Double click to edit').split('\n');
-    const widest = Math.max(...lines.map((l) => l.length * 8 + 12), 48);
+    const widest = Math.max(...lines.map((l) => l.length * 9 + 12), 48);
     const w = Math.min(widest, TEXT_MAX_WIDTH);
-    const rows = lines.reduce((n, l) => n + Math.max(1, Math.ceil((l.length * 8 + 12) / TEXT_MAX_WIDTH)), 0);
+    const rows = lines.reduce((n, l) => n + Math.max(1, Math.ceil((l.length * 9 + 12) / TEXT_MAX_WIDTH)), 0);
     return { x: el.x, y: el.y - 15, w, h: rows * 19 + 8 };
   }
   return null;

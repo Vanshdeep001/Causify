@@ -13,6 +13,7 @@ const useBoardHealth = create(() => ({
   rules: {},   // { [arrowId]: result of checkRule }
   ctx: { paths: [], read: () => undefined },
   focusId: null, // element the board should bring into view when it next can
+  drawn: null,   // { diagram, undo: ops[][] } drawn from outside the board, for it to show and undo
 }));
 
 export const isLinkFlagged = (r) => r?.state === 'changed' || r?.state === 'missing';

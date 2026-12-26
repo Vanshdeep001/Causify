@@ -1,6 +1,6 @@
 {
   "name": "causify",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Causify — Real-time collaborative debugging platform",
   "main": "electron/main.js",
   "scripts": {
@@ -25,6 +25,8 @@
   "dependencies": {
     "@babel/parser": "^7.29.2",
     "@babel/traverse": "^7.29.0",
+    "@fontsource/bungee-shade": "^6.0.0",
+    "@fontsource/pixelify-sans": "^6.0.0",
     "@monaco-editor/react": "^4.7.0",
     "@stomp/stompjs": "^7.3.0",
     "@vitejs/plugin-react": "^6.0.1",
@@ -37,6 +39,8 @@
     "node-pty": "^1.1.0",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
     "sockjs-client": "^1.6.1",
     "vite": "^8.0.1",
     "xterm": "^5.3.0",

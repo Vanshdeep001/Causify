@@ -58,33 +58,22 @@ const ConnectionBanner = () => {
   // Only meaningful inside a session — local mode has no socket to lose.
   if (!sessionId) return null;
 
-  /* ── Connected, but not vouched for ──
+  /* ── The host does not recognise this window ──
    *
-   * Checked before the connection states because it is not one of them: the
-   * socket is up and healthy. What is missing is the token, which did not
-   * survive the window closing, and without it the host refuses everything
-   * that would run something on their machine.
-   *
-   * Only shown while the socket is actually up. A dropped connection is both
-   * more urgent and the reason re-entering the password would fail anyway —
-   * there is nobody on the other end to check it — so the connection states
-   * below take the strip back until it heals.
-   *
-   * Deliberately not styled as an error. Nothing has gone wrong and no work is
-   * at risk — the files are here, editing and presence work, and the only cost
-   * is that Run and its neighbours are unavailable until the password is
-   * entered again. Saying which things are affected is the whole point: the
-   * failure it replaces was silent and looked like four broken features. */
-  if (reauthNeeded && connectionState === 'connected') {
+   * The pass a guest is given when the owner lets them in does not survive
+   * closing the app, or the host restarting. Without it the host shares
+   * nothing, so this outranks the connection states below: reconnecting is
+   * pointless until it is replaced, and only rejoining replaces it. */
+  if (reauthNeeded) {
     return (
       <div className="conn-banner is-reauth">
         <span className="conn-banner-icon">🔑</span>
         <div className="conn-banner-body">
-          <div className="conn-banner-title">Signed back in, but not verified</div>
+          <div className="conn-banner-title">Rejoin to keep working together</div>
           <div className="conn-banner-sub">
-            You are editing and in sync. Running code, dev servers, git and the
-            agent stay locked until you enter the session password again —
-            closing the app cleared the pass the host issued you.
+            Your access to this session has ended, so changes are not being
+            shared. Enter the session password and the owner can let you back
+            in. Your files are safe on this computer.
           </div>
         </div>
         <button
@@ -92,7 +81,7 @@ const ConnectionBanner = () => {
           onClick={openRejoinPanel}
           title="Re-enter the session password to restore full access"
         >
-          Verify
+          Rejoin
         </button>
       </div>
     );

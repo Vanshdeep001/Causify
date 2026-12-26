@@ -33,35 +33,44 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class SessionTokenStore {
 
-    private final Map<String, String> tokenToSession = new ConcurrentHashMap<>();
+    private record Member(String sessionId, String userId) {}
+
+    private final Map<String, Member> members = new ConcurrentHashMap<>();
     private final SecureRandom random = new SecureRandom();
 
     /** Mint a token for someone who has just proved they belong in a session. */
-    public String issue(String sessionId) {
+    public String issue(String sessionId, String userId) {
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        tokenToSession.put(token, sessionId);
+        members.put(token, new Member(sessionId, userId));
         return token;
     }
 
     /** @return true when this token was issued by us and has not been revoked */
     public boolean isValid(String token) {
-        return token != null && !token.isBlank() && tokenToSession.containsKey(token);
+        return token != null && !token.isBlank() && members.containsKey(token);
     }
 
     /** The session a token belongs to, or null. */
     public String sessionFor(String token) {
-        return token == null ? null : tokenToSession.get(token);
+        Member member = token == null ? null : members.get(token);
+        return member == null ? null : member.sessionId();
     }
 
     public void revoke(String token) {
-        if (token != null) tokenToSession.remove(token);
+        if (token != null) members.remove(token);
+    }
+
+    /** Someone was removed from a session: what they were given stops working. */
+    public void revokeUser(String sessionId, String userId) {
+        if (sessionId == null || userId == null) return;
+        members.values().removeIf(m -> sessionId.equals(m.sessionId()) && userId.equals(m.userId()));
     }
 
     /** Drop every token for a session — used when the session itself goes away. */
     public void revokeSession(String sessionId) {
         if (sessionId == null) return;
-        tokenToSession.entrySet().removeIf(e -> sessionId.equals(e.getValue()));
+        members.values().removeIf(m -> sessionId.equals(m.sessionId()));
     }
 }

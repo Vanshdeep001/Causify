@@ -6,6 +6,7 @@
  */
 package com.debugsync.websocket;
 
+import com.debugsync.config.SessionTokenStore;
 import com.debugsync.service.AdmissionService;
 import com.debugsync.service.CollaborationService;
 import com.debugsync.service.WhiteboardService;
@@ -25,8 +26,10 @@ public class CollaborationHandler {
     private final SimpMessagingTemplate messagingTemplate;
     private final WhiteboardService whiteboardService;
     private final AdmissionService admissionService;
+    private final SessionTokenStore tokenStore;
 
-    public CollaborationHandler(CollaborationService collaborationService, SimpMessagingTemplate messagingTemplate, WhiteboardService whiteboardService, AdmissionService admissionService) {
+    public CollaborationHandler(CollaborationService collaborationService, SimpMessagingTemplate messagingTemplate, WhiteboardService whiteboardService, AdmissionService admissionService, SessionTokenStore tokenStore) {
+        this.tokenStore = tokenStore;
         this.collaborationService = collaborationService;
         this.messagingTemplate = messagingTemplate;
         this.whiteboardService = whiteboardService;
@@ -295,5 +298,6 @@ public class CollaborationHandler {
         Map<String, Object> kickResponse = new HashMap<>();
         kickResponse.put("userId", userId);
         messagingTemplate.convertAndSend("/topic/session/" + sessionId + "/kick", kickResponse);
+        tokenStore.revokeUser(sessionId, userId);
     }
 }

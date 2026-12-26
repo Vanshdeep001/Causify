@@ -6,6 +6,7 @@
  */
 package com.debugsync.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import java.time.LocalDateTime;
 
@@ -20,6 +21,8 @@ public class Session {
     @Column(nullable = false)
     private String name;
 
+    /** Hashed — see PasswordHasher. Never sent to a client. */
+    @JsonIgnore
     @Column
     private String password;
 

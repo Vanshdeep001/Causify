@@ -25,12 +25,19 @@
  */
 package com.debugsync.service;
 
+import com.debugsync.ai.ChatMessage;
+import com.debugsync.ai.ChatReply;
+import com.debugsync.ai.LlmException;
 import com.debugsync.ai.LlmProvider;
 import com.debugsync.ai.ProviderRegistry;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.List;
 
 @Service
 public class AiAnalysisService {
@@ -55,6 +62,8 @@ public class AiAnalysisService {
     @Value("${AI_BASE_URL:${debugsync.ai.base-url:}}")
     private volatile String baseUrl;
 
+    private volatile AiConfigStore.Config saved = new AiConfigStore.Config("", List.of());
+
     public AiAnalysisService(ProviderRegistry registry, AiConfigStore configStore) {
         this.registry = registry;
         this.configStore = configStore;
@@ -74,28 +83,26 @@ public class AiAnalysisService {
      */
     @jakarta.annotation.PostConstruct
     void restoreSavedConfig() {
-        if (isConfigured()) {
+        saved = configStore.load();
+
+        /* The desktop app passes its keychain copy as AI_API_KEY. When that is a
+         * key we already know, it is not an instruction to use it — it is just
+         * the last one pasted — so the user's own choice of key and model wins.
+         * An unknown one came from outside and is obeyed. */
+        boolean fromOutside = isConfigured() && saved.keys().stream().noneMatch(k -> k.key().equals(apiKey));
+        if (fromOutside) {
             log.info("AI provider supplied by the environment — the saved settings are left alone");
             return;
         }
 
-        AiConfigStore.Saved saved = configStore.load();
-        if (saved == null) return;
-
-        this.apiKey = saved.key;
-        this.providerId = (saved.provider == null || saved.provider.isBlank())
-                ? providerIdFor(saved.key)
-                : saved.provider;
-        this.model = saved.model;
-        this.baseUrl = saved.baseUrl;
-
         /* Deliberately not verified here. Startup is the worst possible moment
          * to spend a network round trip on a provider that is probably fine,
          * and a key that HAS expired reports itself clearly on the first real
-         * request. Verification belongs where the user is watching: the moment
-         * they paste it. */
-        log.info("AI provider restored from saved settings: {} (model={})",
-                this.providerId, (model == null || model.isBlank()) ? "default" : model);
+         * request. */
+        if (saved.active() != null) {
+            use(saved.active());
+            log.info("AI provider restored from saved settings: {}", providerId);
+        }
     }
 
     /* ─────────────────────────────────────────────────────────
@@ -111,35 +118,73 @@ public class AiAnalysisService {
      * Swap the active credentials at runtime. A blank provider is detected from
      * the key's own shape, so the common case needs no choice from the user.
      */
-    public void updateConfig(String key, String provider, String model, String baseUrl) {
-        this.apiKey = key;
-        this.providerId = (provider == null || provider.isBlank())
-                ? providerIdFor(key)
-                : provider;
-        this.model = model;
-        this.baseUrl = baseUrl;
-        // Written now rather than on shutdown: the app is killed far more often
-        // than it is closed cleanly, and a setting that only survives a polite
-        // exit is one the user will be re-entering regularly.
-        configStore.save(key, this.providerId, model, baseUrl);
-        log.info("AI provider set to {} (model={})", this.providerId, (model == null || model.isBlank()) ? "default" : model);
+    public synchronized void updateConfig(String key, String provider, String model, String baseUrl) {
+        String id = (provider == null || provider.isBlank()) ? providerIdFor(key) : provider;
+        // Pasting a key that is already saved updates it rather than listing it twice.
+        String existing = saved.keys().stream()
+                .filter(k -> k.key().equals(key) && k.provider().equals(id))
+                .map(AiConfigStore.Saved::id).findFirst().orElse(AiConfigStore.newId());
+
+        AiConfigStore.Saved entry = new AiConfigStore.Saved(existing, key, id, model, baseUrl);
+        List<AiConfigStore.Saved> keys = new ArrayList<>(saved.keys());
+        keys.removeIf(k -> k.id().equals(existing));
+        keys.add(entry);
+        remember(existing, keys);
+        log.info("AI provider set to {} (model={})", id, (model == null || model.isBlank()) ? "default" : model);
     }
 
-    /**
-     * Forget the active credentials.
-     *
-     * Clears the model and base URL too, not just the key: leaving them behind
-     * would silently apply one provider's model to the next key pasted in.
-     */
+    /** Written now rather than on shutdown: the app is killed far more often than closed cleanly. */
+    private void remember(String activeId, List<AiConfigStore.Saved> keys) {
+        saved = new AiConfigStore.Config(activeId, List.copyOf(keys));
+        configStore.save(saved);
+        if (saved.active() != null) use(saved.active());
+        else use(new AiConfigStore.Saved("", "", "", "", ""));
+    }
+
+    private void use(AiConfigStore.Saved s) {
+        this.apiKey = s.key();
+        this.providerId = s.provider().isBlank() ? providerIdFor(s.key()) : s.provider();
+        this.model = s.model();
+        this.baseUrl = s.baseUrl();
+    }
+
+    public AiConfigStore.Config savedKeys() {
+        return saved;
+    }
+
+    /** @return false when there is no such key */
+    public synchronized boolean activateKey(String id) {
+        if (saved.keys().stream().noneMatch(k -> k.id().equals(id))) return false;
+        remember(id, saved.keys());
+        return true;
+    }
+
+    /** Forget one key. Removing the one in use falls back to another saved key, if there is one. */
+    public synchronized void removeKey(String id) {
+        List<AiConfigStore.Saved> keys = new ArrayList<>(saved.keys());
+        keys.removeIf(k -> k.id().equals(id));
+        String next = !id.equals(saved.activeId()) ? saved.activeId() : keys.isEmpty() ? "" : keys.get(0).id();
+        remember(next, keys);
+    }
+
+    /** Use another model with the current key, once it has answered a real request. @return null, or why not */
+    public synchronized String changeModel(String newModel) {
+        if (!isConfigured()) return "Add an API key first.";
+        String error = testConfig(apiKey, providerId, newModel, baseUrl);
+        if (error == null) updateConfig(apiKey, providerId, newModel, baseUrl);
+        return error;
+    }
+
+    /** Models the current key can use, or empty when its provider cannot list them. */
+    public List<String> availableModels() {
+        LlmProvider p = activeProvider();
+        return p == null ? List.of() : p.chatModels(apiKey);
+    }
+
+    /** Forget the key in use. */
     public void clearConfig() {
-        this.apiKey = "";
-        this.providerId = "";
-        this.model = "";
-        this.baseUrl = "";
-        // Including the copy on disk. Clearing only the running service would
-        // look like it worked right up until the next launch restored the key
-        // the user had just asked to be rid of.
-        configStore.clear();
+        if (saved.active() != null) removeKey(saved.activeId());
+        else use(new AiConfigStore.Saved("", "", "", "", ""));
         log.info("AI credentials cleared");
     }
 
@@ -218,9 +263,39 @@ public class AiAnalysisService {
      */
     public String complete(String prompt, int maxTokens, double temperature, boolean preferSpeed)
             throws Exception {
+        return withLiveModel((provider, m) ->
+                provider.complete(apiKey, m, prompt, maxTokens, temperature, preferSpeed));
+    }
+
+    /** Continue a conversation with whichever provider is configured. */
+    public ChatReply chat(String system, List<ChatMessage> messages, int maxTokens, JsonNode tools) throws Exception {
+        return withLiveModel((provider, m) -> provider.chat(apiKey, m, system, messages, maxTokens, tools));
+    }
+
+    private interface Call<T> {
+        T with(LlmProvider provider, String model) throws Exception;
+    }
+
+    /**
+     * Providers retire models without notice. When the one in use is gone, move
+     * to one the key does have and remember it, rather than sending the user to
+     * settings over a name they probably never chose.
+     */
+    private <T> T withLiveModel(Call<T> call) throws Exception {
         if (!isConfigured()) throw new IllegalStateException("No AI provider is configured.");
         LlmProvider provider = registry.resolve(providerId, apiKey, baseUrl);
-        return provider.complete(apiKey, model, prompt, maxTokens, temperature, preferSpeed);
+        String key = apiKey;
+        try {
+            return call.with(provider, model);
+        } catch (LlmException e) {
+            String other = e.isModelGone() ? provider.suggestModel(key) : null;
+            if (other == null || other.isBlank() || other.equals(activeModel())) throw e;
+            T result;
+            try { result = call.with(provider, other); } catch (Exception second) { throw e; }
+            log.info("Model {} is no longer available; using {}", activeModel(), other);
+            if (key.equals(apiKey)) updateConfig(key, provider.id(), other, baseUrl);
+            return result;
+        }
     }
 
     /**

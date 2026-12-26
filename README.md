@@ -16,7 +16,7 @@
 
 ![The Causify editor with two people in a session](docs/images/editor.png)
 
-Causify combines a shared code editor, a whiteboard, a terminal and debugging tools in one app. Your project stays in its folder on your disk. When you want to work with someone, you start a session from that folder and send them a code. The session runs on your computer, so no project files are uploaded to a Causify server.
+Causify combines a shared code editor, a whiteboard, a terminal, debugging tools and an AI assistant in one app. Your project stays in its folder on your disk. When you want to work with someone, you start a session from that folder and send them a code. The session runs on your computer, so no project files are uploaded to a Causify server.
 
 ## Contents
 
@@ -46,12 +46,21 @@ Causify combines a shared code editor, a whiteboard, a terminal and debugging to
 - **Dependency graph.** See how files import each other and follow the path of an error.
 - **Session Rewind.** Preview any earlier checkpoint, then restore the whole project to it for everyone.
 
+### Mario, the AI assistant
+
+- **Ask about your project.** Mario reads and searches your files to answer questions, explain code and look for bugs. Type `@` to point to a file, or `/` for commands.
+- **Change files.** Describe what you want, and Mario prepares edits across the project, including creating, moving and deleting files and folders. You review all the changes together, then apply or discard them. You can also undo them after applying, as long as those files have not changed since.
+- **Draw diagrams.** Mario draws your project, or any flow you describe, on the whiteboard. Shapes that stand for files are linked to them.
+
+Mario uses your own AI key. See [Configuration](#configuration).
+
 ### Whiteboard linked to code
 
 ![A whiteboard whose shapes are linked to code](docs/images/whiteboard.png)
 
 - **Living diagrams.** Link a shape to a file, folder, function or range of lines. If that code changes, the shape is flagged until someone confirms the drawing is still right.
 - **Architecture rules.** Draw a "must not import" arrow between two linked shapes. It turns red when a file on one side directly imports a file on the other.
+- **Save drawings.** Export the whole board, or one diagram, as a PNG or SVG file.
 
 ### Git, deployment and sharing
 
@@ -70,6 +79,9 @@ Causify is available for 64-bit Windows.
 Some features use tools from your own machine: Git for version control, Node.js for JavaScript and development servers, Python for Python, and a C/C++ compiler for C and C++.
 
 Updates download in the background and install when you close the app.
+
+> [!NOTE]
+> Everyone in a session should use the same version. Version 1.0.6 and earlier cannot join a session hosted by 1.0.7 or later.
 
 ## Start a session
 
@@ -184,7 +196,7 @@ rendezvous/        Address lookup service
 
 ## Configuration
 
-AI features are optional and use your own API key. Add it in the app, which checks the key before saving it. Causify works with OpenAI, Google Gemini, Groq, OpenRouter, Amazon Bedrock and any OpenAI-compatible endpoint.
+AI features are optional and use your own API key. Add it in the app, which checks the key before saving it. You can save several keys and switch between them. In a session, each person uses their own key. Causify works with OpenAI, Google Gemini, Groq, OpenRouter, Amazon Bedrock and any OpenAI-compatible endpoint.
 
 When you run from source, you can use environment variables instead:
 
@@ -201,9 +213,10 @@ When you run from source, you can use environment variables instead:
 ## Security
 
 - **Treat the invitation code as a secret.** Send it only to the people you are inviting, and use a password you do not use anywhere else. In the app, a guest needs both the code and the password, and waits for the owner's approval while anyone is in the session.
-- **Remote commands are checked.** Running code, Git, development servers and AI requests need a valid session token when they come from another computer. The database console and system controls are not reachable through the tunnel.
-- **Credentials stay on your computer.** Vercel and Render credentials are encrypted with the operating system's secure storage where it is available. The AI key is also saved unencrypted in `ai-config.json`, in the app's data folder, so that the backend can load it.
-- **AI requests leave your computer.** When you use an AI feature, the relevant code and error are sent to the provider you chose.
+- **Remote requests are refused by default.** From another computer, a guest can only ask to join, check the answer and join. Everything else needs a token, which opens that one session only. AI requests, the database console and system controls are never available to other computers.
+- **Passwords are hashed.** Session passwords are stored as salted PBKDF2 hashes, not as text.
+- **Credentials stay on your computer.** Vercel and Render credentials are encrypted with the operating system's secure storage where it is available. AI keys are also saved unencrypted in `ai-config.json`, in the app's data folder, so that the backend can load it.
+- **AI requests leave your computer.** When you use an AI feature, the relevant code and any error are sent to the provider you chose. Mario can read files across the open project, but not common secret files such as `.env` files, private keys and credential files.
 
 > [!WARNING]
 > Code that participants run executes on the owner's computer and is not sandboxed. Only admit people you trust.
