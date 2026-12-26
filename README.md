@@ -178,7 +178,6 @@ frontend/
     store/         Application state
     utils/         Dependency, impact and whiteboard logic
 rendezvous/        Address lookup service
-demo/              Sample project for trying impact warnings
 ```
 
 [`backend/README.md`](backend/README.md) describes the backend in more detail.
